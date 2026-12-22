@@ -2,6 +2,8 @@ import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 
+import { devHostsFromCorsOrigins } from "./devHosts.ts";
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   // A literal, not a runtime call, so esbuild folds the dev-note branches away
@@ -24,7 +26,10 @@ export default defineConfig(({ mode }) => {
     server: {
       host: true,
       port: Number(process.env.WEB_PORT) || 5173,
-      allowedHosts: [".coder.munyard.biz"],
+      // Dev-only. Hosts come from CORS_ORIGINS (set by scripts/dev.py from
+      // apps/api/.env), so an origin the API accepts is also served here.
+      // No domain is hardcoded; loopback/IPs pass Vite's own check anyway.
+      allowedHosts: devHostsFromCorsOrigins(process.env.CORS_ORIGINS),
       proxy: {
         "/api/": {
           target: `http://localhost:${process.env.API_PORT || 8000}`,
