@@ -62,6 +62,21 @@ async def test_stalled_client_does_not_delay_others(monkeypatch):
     await _until(healthy_sender.done)
 
 
+async def test_burst_does_not_drop_a_client_that_keeps_up():
+    manager = ConnectionManager()
+    socket = FakeSocket()
+    sender = await manager.connect("user", socket)
+    burst = manager_module.MAX_QUEUED_EVENTS + 500
+    for n in range(burst):
+        if n % 2:
+            await manager.push("user", {"n": n})
+        else:
+            await manager.push_many(["user"], {"n": n})
+    await _until(lambda: len(socket.sent) == burst or sender.done())
+    assert [m["data"]["n"] for m in socket.sent] == list(range(burst))
+    await manager.disconnect("user", socket)
+
+
 async def test_client_too_far_behind_is_dropped(monkeypatch):
     monkeypatch.setattr(manager_module, "MAX_QUEUED_EVENTS", 3)
     manager = ConnectionManager()
