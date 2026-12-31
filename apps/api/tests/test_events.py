@@ -1,9 +1,11 @@
 import asyncio
 import functools
+import socket
 import uuid
 
 import pytest
 
+from src.events import nats as nats_module
 from src.events.bus import subject_matches
 from src.events.factory import WorkflowRegistry
 from src.events.inprocess import InProcessEventBus
@@ -408,3 +410,12 @@ async def test_nats_client_never_stops_reconnecting(monkeypatch):
         await NatsEventBus("nats://unused:4222").start()
     # nats-py enforces only a positive limit.
     assert options.get("max_reconnect_attempts") == -1
+
+
+async def test_nats_start_gives_up_while_the_server_is_unreachable(monkeypatch):
+    monkeypatch.setattr(nats_module, "STARTUP_CONNECT_TIMEOUT_SECONDS", 0.5, raising=False)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))  # bound but not listening: connections are refused
+        bus = nats_module.NatsEventBus(f"nats://127.0.0.1:{closed.getsockname()[1]}")
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await asyncio.wait_for(bus.start(), timeout=10)
