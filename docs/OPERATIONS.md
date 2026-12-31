@@ -244,8 +244,19 @@ encryption keys.
 
   ```bash
   DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
-  pg_dump --no-owner "$DB_URL" > backup.sql
-  psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
+  pg_dump --no-owner "$DB_URL" > backup.sql.tmp && mv backup.sql.tmp backup.sql
+  ```
+
+  A failed dump leaves an earlier `backup.sql` as it was. To restore, into an
+  empty database:
+
+  ```bash
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
+  else
+    echo 'backup.sql is missing or incomplete: nothing was restored' >&2
+  fi
   ```
 
 - **Compose stack** (`docker-compose.prod.yml`): its database is reachable only
@@ -254,7 +265,8 @@ encryption keys.
 
   ```bash
   dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
-  dc exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql
+  dc exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql.tmp &&
+    mv backup.sql.tmp backup.sql
   ```
 
   To restore, stop the API and replace the database. `dropdb` deletes the
@@ -262,11 +274,15 @@ encryption keys.
 
   ```bash
   dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
-  dc stop api &&
-    dc exec -T postgres dropdb --force -U sproutkit sproutkit &&
-    dc exec -T postgres createdb -U sproutkit sproutkit &&
-    dc exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql &&
-    dc up -d
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    dc stop api &&
+      dc exec -T postgres dropdb --force -U sproutkit sproutkit &&
+      dc exec -T postgres createdb -U sproutkit sproutkit &&
+      dc exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql &&
+      dc up -d
+  else
+    echo 'backup.sql is missing or incomplete: nothing was changed' >&2
+  fi
   ```
 
   A failed command stops the block, so the API stays stopped. Put the uploaded

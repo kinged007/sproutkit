@@ -1,5 +1,6 @@
 # Database dump from docs/OPERATIONS.md
 backup.sql
+backup.sql.tmp
 
 # Python
 __pycache__/
