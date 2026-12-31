@@ -399,6 +399,9 @@ def test_every_workspace_route_declares_permission_guard(app):
     passing = 0
     failures: list[str] = []
     for path, route in _iter_applicable_routes(app.routes):
+        # Other tests register their own routes on this shared app.
+        if not route.endpoint.__module__.startswith("src."):
+            continue
         total += 1
         calls = _dependant_calls(route.dependant)
         if "get_current_workspace_id" not in calls:
@@ -422,12 +425,12 @@ def test_every_workspace_route_declares_permission_guard(app):
             continue
         methods = ",".join(sorted(getattr(route, "methods", []) or []))
         failures.append(f"{methods} {path} handler={route.endpoint.__name__}")
+    assert not failures, "workspace-scoped routes without a guard:\n" + "\n".join(sorted(failures))
     assert total == 138, f"route total drifted: {total} != 138 — update pins in same change"
     assert workspace_scoped == 67, (
         f"workspace total drifted: {workspace_scoped} != 67 — update pins in same change"
     )
     assert passing == 67, f"passing total drifted: {passing} != 67 — update pins in same change"
-    assert not failures, "workspace-scoped routes without a guard:\n" + "\n".join(sorted(failures))
 
 
 def test_guarded_permissions_accepts_external_register_permission():
