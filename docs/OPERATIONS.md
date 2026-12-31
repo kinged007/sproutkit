@@ -191,13 +191,13 @@ over before the new API starts. From the repository root, with the new code
 checked out and the old `api` container still in place:
 
 ```bash
-C="docker compose -f infra/docker/docker-compose.prod.yml"
-$C build
-$C stop api
-$C cp api:/root/.local/share/sproutkit/storage ./storage-backup
-$C up --no-start api
-$C cp ./storage-backup/. api:/data/storage
-$C up -d
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc build
+dc stop api
+dc cp api:/root/.local/share/sproutkit/storage ./storage-backup
+dc up --no-start api
+dc cp ./storage-backup/. api:/data/storage
+dc up -d
 ```
 
 Do not run `docker compose down` first: it removes the old container and the
