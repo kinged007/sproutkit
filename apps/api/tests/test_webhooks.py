@@ -72,10 +72,6 @@ async def _deliveries(session, workspace_id):
     return list(rows.scalars().all())
 
 
-async def _all_deliveries(session):
-    return list((await session.execute(select(WebhookDelivery))).scalars().all())
-
-
 async def test_enqueue_filters_by_event(app):
     session, service = await _service(app)
     try:
@@ -359,10 +355,8 @@ async def test_unsaveable_result_stops_after_max_attempts(app, monkeypatch):
         later = start + timedelta(hours=hour)
         monkeypatch.setattr("src.services.webhooks.now_utc", lambda later=later: later)
         async with SessionFactory() as own:
-            # Other tests leave due rows behind, so only this subscription is free.
-            others = {d.subscription_id for d in await _all_deliveries(own)} - {sub.id}
             with contextlib.suppress(Exception):
-                await dispatch_due(own, service._secrets, busy=others)
+                await dispatch_due(own, service._secrets)
 
     assert sent == MAX_ATTEMPTS
     async with SessionFactory() as own:
