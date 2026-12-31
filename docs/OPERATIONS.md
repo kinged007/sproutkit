@@ -396,9 +396,42 @@ encryption keys.
 
 With `STORAGE_DRIVER=local`, each API server sees only its own disk. If they do
 not share that directory, files uploaded to one are missing on the others, and
-`storage.cleanup` deletes their records. The Helm chart runs two API pods
-without a shared or persistent disk, so set `STORAGE_DRIVER=s3` and the
-`STORAGE_S3_*` settings there, through `existingSecret`.
+`storage.cleanup` deletes their records. The Helm chart runs two API pods, so
+it renders only with one of these values:
+
+- `storage.driver: s3`, with `storage.s3.*`. With `existingSecret`, put the
+  `STORAGE_S3_*` keys in that secret instead of `storage.s3`.
+- `storage.existingClaim`: a `ReadWriteMany` PersistentVolumeClaim, mounted in
+  every API pod. The chart does not create it.
+
+A `storage.driver` value overrides `STORAGE_DRIVER` in `existingSecret`. The
+chart cannot read that secret, so set `storage.driver: s3` also when the secret
+already selects S3. With `api.replicas: 1` the chart also renders without either
+value; on local storage, uploaded files are then lost when the pod is recreated.
+
+#### Upgrading an installation that stores uploads in its pods
+
+`helm upgrade` replaces the pods and their files, so copy the files out of every
+API pod first. Disable the `storage.cleanup` job, and keep users from uploading
+until you are done:
+
+```bash
+for pod in $(kubectl get pods -o name \
+  -l app.kubernetes.io/name=sproutkit,app.kubernetes.io/component=api); do
+  kubectl cp "${pod#pod/}:/root/.local/share/sproutkit/storage" "./storage-backup/${pod#pod/}"
+done
+```
+
+Then copy each pod's directory to the new storage:
+
+- S3: upload the contents of `objects/`, whose paths are the object keys, for
+  example `aws s3 cp --recursive storage-backup/<pod>/objects/ s3://<bucket>/`.
+  Add `<STORAGE_PREFIX>/` to the target if you use a prefix that is not already
+  part of those paths.
+- Shared claim: after the upgrade,
+  `kubectl cp storage-backup/<pod>/. <new-api-pod>:/data/storage`.
+
+Check that downloads work, then enable the job again.
 
 ## Release candidate click-through
 
