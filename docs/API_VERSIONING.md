@@ -29,8 +29,16 @@ as `api_version`.
 - `filter[field][op]=value` on a list route applies `op`. It answered
   `422 "filter on unknown field"` before. `isnull` and `isnotnull` ignore the
   value.
-- `GET /api/v1/notifications` with `acknowledged_ne=true` returns the unread
-  notifications, not the read ones.
+- A filter that a route applies itself answers
+  `422 query_operator_unsupported` for an operator it cannot apply:
+  `archived` on `GET /api/v1/conversations` accepts equality only, `q` there and
+  `search` on `GET /api/v1/admin/users` accept equality and `contains`
+  (`_like`). Before, a suffix such as `archived_ne=true` or `search_ne=x`
+  answered 200 and was read as equality.
+- `acknowledged` on `GET /api/v1/notifications` accepts equality and `ne`.
+  `acknowledged_ne=true` returns the unread notifications; it returned the read
+  ones before. `acknowledged_gte`, `_lte` and `_like` answer
+  `422 query_operator_unsupported`; they answered 200 and were read as equality.
 - `GET /api/v1/jobs/global/{id}/runs` returns `404 "job not found"` for an id
   matching no definition — not `200 []` with `X-Total-Count: 0`.
 - `GET /api/v1/jobs/{id}`, `PATCH /api/v1/jobs/{id}`,

@@ -4,6 +4,7 @@ and mention-driven participant additions."""
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from sqlalchemy import select, update
 
 from src.db.session import SessionFactory
@@ -681,3 +682,28 @@ async def test_message_list_query_errors_hide_conversation_existence(app_client)
         existing = await answer(conv["id"], query, other_headers)
         assert existing[0] == 404, (query, existing)
         assert existing == await answer(missing, query, other_headers)
+
+
+@pytest.mark.parametrize(
+    ("query", "status_code"),
+    [
+        ("filter[archived][eq]=false", 200),
+        ("filter[q][contains]=Kick", 200),
+        ("q_like=Kick", 200),
+        ("filter[archived][ne]=true", 422),
+        ("archived_ne=true", 422),
+        ("filter[q][ne]=Kick", 422),
+        ("q_ne=Kick", 422),
+    ],
+)
+async def test_list_refuses_an_operator_it_cannot_apply(app_client, query, status_code):
+    owner, ws, members = await _setup(app_client)
+    await _open_conversation(app_client, owner, ws, members)
+    resp = await app_client.get(
+        f"/api/v1/conversations?{query}", headers=ws_headers(owner["tokens"], ws["id"])
+    )
+    assert resp.status_code == status_code, resp.text
+    if status_code == 200:
+        assert [c["title"] for c in resp.json()] == ["Kickoff"]
+    else:
+        assert resp.json()["code"] == "query_operator_unsupported"

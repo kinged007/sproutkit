@@ -430,9 +430,15 @@ async def test_notification_unacknowledge_and_filter(app_client):
         assert resp.status_code == 200, (query, resp.text)
         assert len(resp.json()) == count, query
 
-    resp = await client.get("/api/v1/notifications?filter[acknowledged][in]=true", headers=headers)
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "query_operator_unsupported"
+    for query in (
+        "filter[acknowledged][in]=true",
+        "acknowledged_gte=true",
+        "acknowledged_lte=true",
+        "acknowledged_like=true",
+    ):
+        resp = await client.get(f"/api/v1/notifications?{query}", headers=headers)
+        assert resp.status_code == 422, query
+        assert resp.json()["code"] == "query_operator_unsupported", query
 
 
 async def _wait_for_audit(action: str, workspace_id: str, deadline_seconds: float = 5.0) -> list:

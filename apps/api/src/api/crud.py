@@ -90,6 +90,12 @@ class InvalidQuery(CodedError):
     code = "invalid_query"
 
 
+def require_operator(op: str, *allowed: str) -> None:
+    """For a filter a route applies itself, so `apply_query` never sees its operator."""
+    if op not in allowed:
+        raise InvalidQuery(f"unsupported filter operator: {op}", code="query_operator_unsupported")
+
+
 def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
     q = request.query_params
     spec = QuerySpec()
