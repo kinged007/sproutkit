@@ -42,6 +42,8 @@ MAX_DELIVER = 10
 # Together about 19 minutes, enough for a database restart or failover.
 REDELIVERY_DELAYS_SECONDS = (1, 5, 15, 30, 60, 120, 300, 300, 300)
 ACK_WAIT_SECONDS = 30.0
+# Long enough for NATS to start alongside the API.
+STARTUP_CONNECT_TIMEOUT_SECONDS = 120.0
 STREAM_MAX_AGE_SECONDS = 7 * 24 * 3600.0
 UPGRADING_REF = "docs/UPGRADING.md section 6"
 
@@ -184,7 +186,15 @@ class NatsEventBus(EventBus):
         # Never stop retrying. The client's default gives up after about two
         # minutes and closes for good, and nothing would then restart this
         # process: every publish would fail until someone did it by hand.
-        self._nc = await nats.connect(self._url, max_reconnect_attempts=-1)
+        # The first connection is bounded: the API serves nothing until it is
+        # made, and exiting lets the restart policy and the deploy see that.
+        try:
+            async with asyncio.timeout(STARTUP_CONNECT_TIMEOUT_SECONDS):
+                self._nc = await nats.connect(self._url, max_reconnect_attempts=-1)
+        except TimeoutError:
+            raise RuntimeError(
+                f"NATS is unreachable after {STARTUP_CONNECT_TIMEOUT_SECONDS:g} seconds"
+            ) from None
         self._js = self._nc.jetstream()
         pending_subs, self._pending_subs = self._pending_subs, []
         durable = {
