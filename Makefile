@@ -69,7 +69,7 @@ setup:
 	fi
 	@if command -v node >/dev/null 2>&1; then \
 		echo "==> Node.js already installed: $$(node --version)"; \
-		$(MAKE) --no-print-directory check-node; \
+		$(MAKE) --no-print-directory check-node NODE_STRICT=1; \
 	else \
 		echo "==> Node.js not found — trying installers (fnm, then apt, then nvm)..."; \
 		FNM_BIN=""; \
@@ -98,7 +98,7 @@ setup:
 		fi; \
 		if command -v node >/dev/null 2>&1; then \
 			echo "==> Node.js ready: $$(node --version)"; \
-			$(MAKE) --no-print-directory check-node; \
+			$(MAKE) --no-print-directory check-node NODE_STRICT=1; \
 		else \
 			echo "==> Done — open a new terminal (or run: source ~/.bashrc) so node is on PATH"; \
 		fi; \
@@ -106,8 +106,9 @@ setup:
 
 # Warns when the running Node is below the floor apps/web declares: Node 22.18+
 # strips TS types natively, which `make web-test` relies on. Never fails by
-# default, because the API needs no Node. With NODE_STRICT=1 (the web targets
-# that cannot work without it) a missing or too-old Node stops with an error.
+# default, because the API needs no Node. With NODE_STRICT=1 (`make setup` and
+# the web targets that cannot work without it) a missing or too-old Node stops
+# with an error.
 check-node:
 	@if command -v node >/dev/null 2>&1; then \
 		NODE_VERSION=$$(node --version); NODE_VERSION=$${NODE_VERSION#v}; \
