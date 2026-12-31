@@ -59,6 +59,7 @@ test.describe("register errors", () => {
 
   test("a successful registration leaves the form for the app", async ({ page }) => {
     const { signIn } = await mockApi(page, { signedIn: false });
+    await page.goto("/login");
     await page.route("**/api/v1/auth/register", (route) => {
       signIn();
       return route.fulfill({
@@ -71,5 +72,8 @@ test.describe("register errors", () => {
 
     await expect(page).not.toHaveURL(/\/(register|login)(\?|$)/);
     expect(await page.locator('[data-sonner-toast][data-type="error"]').count()).toBe(0);
+    // The spent form is replaced in history, so Back skips it.
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/register/);
   });
 });
