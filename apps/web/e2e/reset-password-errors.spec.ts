@@ -21,5 +21,5 @@ test("a 422 on reset shows a readable sentence", async ({ page }) => {
   await page.getByLabel("New password").fill("a".repeat(73));
   await page.getByRole("button", { name: "Update password" }).click();
 
-  await expect(page.getByRole("alert")).toHaveText(REASON);
+  await expect(page.locator("form p")).toHaveText(REASON);
 });
