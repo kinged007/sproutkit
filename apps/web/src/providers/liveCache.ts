@@ -12,6 +12,7 @@
  */
 import type { Query } from "@tanstack/react-query";
 
+import { OPTIMISTIC_ID_PREFIX, unionThread } from "../lib/thread";
 import type { Conversation, Message, Notification } from "../types";
 import { getActiveWorkspaceId, identityStore } from "../utils/storage";
 import { queryClient } from "./queryClient";
@@ -91,20 +92,44 @@ function findCachedConversation(conversationId: string): Conversation | undefine
   return undefined;
 }
 
-/** Append a message to the cached thread (no-op when the thread isn't cached). */
-export function upsertThreadMessage(conversationId: string, message: Message): void {
-  patchCustomData<Message[]>(
-    `conversations/${conversationId}/messages`,
-    (messages) =>
-      messages.some((m) => m.id === message.id) ? messages : [...messages, message],
+const threadResource = (conversationId: string) => `conversations/${conversationId}/messages`;
+
+function patchThread(
+  conversationId: string,
+  update: (thread: { data: Message[]; total: number }) => { data: Message[]; total: number },
+): void {
+  queryClient.setQueriesData<{ data: Message[]; total: number }>(
+    {
+      queryKey: [...DATA_ROOT, threadResource(conversationId), "list"],
+      // Older pages are only read from the response of their own request.
+      predicate: (query: Query) => !JSON.stringify(query.queryKey).includes('"olderPage"'),
+    },
+    (previous) => (previous?.data ? update(previous) : previous),
   );
 }
 
-export function removeThreadMessage(conversationId: string, messageId: string): void {
-  patchCustomData<Message[]>(
-    `conversations/${conversationId}/messages`,
-    (messages) => messages.filter((m) => m.id !== messageId),
+/** Add a message to the cached thread (no-op when the thread isn't cached). */
+export function upsertThreadMessage(conversationId: string, message: Message): void {
+  patchThread(conversationId, (thread) =>
+    thread.data.some((m) => m.id === message.id)
+      ? thread
+      : {
+          data: [message, ...thread.data],
+          total: thread.total + (message.id.startsWith(OPTIMISTIC_ID_PREFIX) ? 0 : 1),
+        },
   );
+}
+
+/** Add an older page to the cached thread. */
+export function addOlderThreadMessages(conversationId: string, older: Message[], total: number): void {
+  patchThread(conversationId, (thread) => ({ data: unionThread(thread.data, older), total }));
+}
+
+export function removeThreadMessage(conversationId: string, messageId: string): void {
+  patchThread(conversationId, (thread) => ({
+    ...thread,
+    data: thread.data.filter((m) => m.id !== messageId),
+  }));
 }
 
 const conversationPatchListeners = new Set<(conversation: Conversation) => void>();

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router";
+import { useGo } from "@refinedev/core";
+import { Link, Navigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,7 +10,7 @@ import { SsoButtons, fetchAuthConfig } from "@/components/AuthConfig";
 import { authProvider } from "@/providers/authProvider";
 
 export function RegisterPage() {
-  const navigate = useNavigate();
+  const go = useGo();
   const [isPending, setPending] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -34,7 +35,7 @@ export function RegisterPage() {
       const res = await authProvider.register!({ first_name: firstName, last_name: lastName, email, password });
       if (res.success) {
         // replace: Back must not return to a spent sign-up form.
-        navigate(res.redirectTo ?? "/", { replace: true });
+        go({ to: res.redirectTo ?? "/", type: "replace" });
         return;
       }
       setError((res.error as Error)?.message || "Registration failed");

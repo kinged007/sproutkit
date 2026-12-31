@@ -7,7 +7,13 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.crud import InvalidQuery, QuerySpec, apply_query, parse_query
+from src.api.crud import (
+    InvalidQuery,
+    QuerySpec,
+    apply_query,
+    parse_query,
+    require_operator,
+)
 from src.api.deps import (
     get_container,
     get_current_user,
@@ -52,7 +58,8 @@ def _apply_notification_spec(stmt, spec: QuerySpec) -> Select:
     rewritten = []
     for field, op, value in spec.filters:
         if field == "acknowledged":
-            is_read = str(value).strip().lower() in ("true", "1")
+            require_operator(op, "eq", "ne")
+            is_read = (str(value).strip().lower() in ("true", "1")) != (op == "ne")
             rewritten.append(("acknowledged_at", "isnotnull" if is_read else "isnull", ""))
         else:
             rewritten.append((field, op, value))

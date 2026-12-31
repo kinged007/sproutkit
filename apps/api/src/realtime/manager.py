@@ -89,13 +89,11 @@ class ConnectionManager:
         notification: dict | None = None,
         event: str | None = None,
     ) -> None:
-        """Queue an event for every live session of `user_id`, without waiting."""
-        message = {
-            "event": event or "notification.created",
-            "data": notification if notification is not None else payload,
-        }
-        for session in list(self._sessions.get(user_id, {}).values()):
-            session.enqueue(message)
+        """Queue an event for every live session of `user_id`, without waiting on any."""
+        self._enqueue(user_id, notification if notification is not None else payload, event)
+        # Lets the senders run, so a burst from one caller does not fill the
+        # queue of a client that is keeping up.
+        await asyncio.sleep(0)
 
     async def push_many(
         self,
@@ -106,4 +104,10 @@ class ConnectionManager:
     ) -> None:
         """Queue an event for every live session of each user."""
         for user_id in user_ids:
-            await self.push(user_id=user_id, payload=payload, event=event)
+            self._enqueue(user_id, payload, event)
+        await asyncio.sleep(0)
+
+    def _enqueue(self, user_id: str, data: dict, event: str | None) -> None:
+        message = {"event": event or "notification.created", "data": data}
+        for session in list(self._sessions.get(user_id, {}).values()):
+            session.enqueue(message)

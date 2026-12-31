@@ -1,3 +1,7 @@
+# Database dump from docs/OPERATIONS.md
+backup.sql
+backup.sql.tmp
+
 # Python
 __pycache__/
 *.py[cod]
@@ -66,3 +70,6 @@ crash.log
 /.codesight/
 /plans/
 apps/api/pyproject.toml.bak.keep
+
+# Upload copy from docs/OPERATIONS.md
+storage-backup/

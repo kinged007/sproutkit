@@ -233,6 +233,8 @@ workflows/*.py         subscribers orchestrated by a small WorkflowRegistry
     after a growing wait, from 1 second to 5 minutes. After 10 attempts, about
     19 minutes in all, it is not delivered to that handler again. Publishes
     issued before the bus connects are buffered and flushed on start.
+  - The API waits up to 120 seconds for NATS at startup, then exits. After the
+    first connection it reconnects without limit.
   - Durable subscriptions on transient subjects are rejected (a durable
     consumer there would never receive anything and would silently accumulate).
   - A work-queue stream left from an older build makes `start()` fail with a

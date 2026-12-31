@@ -235,8 +235,18 @@ async def test_refresh_token_reuse_audit_blames_nobody(app_client):
     assert row.details["session_id"]
 
 
-async def test_audit_rows_carry_ip_address(app_client):
-    await app_client.post(
+PEER = "198.51.100.7"
+
+
+@pytest.fixture
+async def peer_client(app):
+    transport = ASGITransport(app=app, client=(PEER, 40000))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+async def test_audit_rows_carry_ip_address(peer_client):
+    await peer_client.post(
         "/api/v1/auth/register",
         json={
             "email": "audit5@example.com",
@@ -249,15 +259,15 @@ async def test_audit_rows_carry_ip_address(app_client):
         lambda: _actions_equal(["user.register", "user.email_verification_sent"])
     )
     rows = await _audit_rows()
-    assert rows[0].ip_address == "127.0.0.1"  # the ASGI peer, exactly
+    assert rows[0].ip_address == PEER  # the ASGI peer, exactly
 
 
-async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(app_client):
+async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(peer_client):
     """App code must not read X-Forwarded-For itself — only uvicorn's middleware does.
 
     With no ProxyHeadersMiddleware in the chain, a client-supplied header changes nothing.
     """
-    await app_client.post(
+    await peer_client.post(
         "/api/v1/auth/register",
         json={
             "email": "audit10@example.com",
@@ -271,7 +281,7 @@ async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(app_clie
         lambda: _actions_equal(["user.register", "user.email_verification_sent"])
     )
     rows = await _audit_rows()
-    assert rows[0].ip_address == "127.0.0.1"
+    assert rows[0].ip_address == PEER
 
 
 async def test_audit_row_records_forwarded_client_from_trusted_proxy(app):

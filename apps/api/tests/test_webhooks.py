@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -17,6 +18,7 @@ from src.core.dates import now_utc
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.models.webhook import WebhookDelivery, WebhookDeliveryStatus
+from src.services.webhook_dispatcher import WebhookDispatcher
 from src.services.webhooks import (
     MAX_ATTEMPTS,
     WebhookService,
@@ -252,6 +254,58 @@ async def test_transfer_produces_two_paired_role_changed_deliveries(app_client):
     assert all(d["payload"]["correlation_id"] == correlation_id for d in deliveries)
 
 
+async def test_event_handler_does_not_wait_for_receivers(app, monkeypatch):
+    release = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        await release.wait()
+        return True, 200, None
+
+    monkeypatch.setattr("src.services.webhooks.deliver_once", hang)
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    session, service = await _service(app)
+    try:
+        for workspace_id in (first, second):
+            await service.create_subscription(
+                workspace_id, url="https://example.com/hook", events=["member.joined"]
+            )
+        for workspace_id in (first, second):
+            await app.state.container.bus.publish(
+                Subjects.WORKSPACE_MEMBER_JOINED,
+                {"workspace_id": workspace_id, "user_id": str(uuid.uuid4())},
+            )
+        for _ in range(250):
+            if await _deliveries(session, second):
+                break
+            await asyncio.sleep(0.02)
+        assert len(await _deliveries(session, second)) == 1
+    finally:
+        release.set()
+        await session.close()
+
+
+async def test_dispatcher_loop_drains_a_backlog_without_waiting(monkeypatch):
+    passes = 0
+    drained = asyncio.Event()
+
+    async def dispatch(*args, **kwargs):
+        nonlocal passes
+        passes += 1
+        if passes < 3:
+            return 1
+        drained.set()
+        return 0
+
+    monkeypatch.setattr("src.services.webhook_dispatcher.dispatch_due", dispatch)
+    loop = asyncio.create_task(WebhookDispatcher(tick_seconds=2, secret_store=object())._loop())
+    try:
+        # One tick before the first pass, none before the two that follow it.
+        await asyncio.wait_for(drained.wait(), timeout=3.5)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+
+
 async def test_dispatch_success_with_mock_transport(app):
     seen: dict = {}
 
@@ -329,16 +383,50 @@ async def test_retry_then_exhaustion(app):
         await session.close()
 
 
+async def test_unsaveable_result_stops_after_max_attempts(app, monkeypatch):
+    sent = 0
+
+    async def unsaveable(*args, **kwargs):
+        nonlocal sent
+        sent += 1
+        return False, 500, object()  # no database driver can bind this
+
+    monkeypatch.setattr("src.services.webhooks.deliver_once", unsaveable)
+    workspace_id = str(uuid.uuid4())
+    session, service = await _service(app)
+    try:
+        sub, _ = await service.create_subscription(
+            workspace_id, url="https://example.com/hook", events=["member.joined"]
+        )
+        session.add(_delivery(sub.id, workspace_id))
+        await session.commit()
+    finally:
+        await session.close()
+
+    start = now_utc()
+    for hour in range(1, MAX_ATTEMPTS + 4):
+        later = start + timedelta(hours=hour)
+        monkeypatch.setattr("src.services.webhooks.now_utc", lambda later=later: later)
+        async with SessionFactory() as own:
+            with contextlib.suppress(Exception):
+                await dispatch_due(own, service._secrets)
+
+    assert sent == MAX_ATTEMPTS
+    async with SessionFactory() as own:
+        delivery = (await _deliveries(own, workspace_id))[0]
+    assert delivery.status == WebhookDeliveryStatus.EXHAUSTED
+    assert delivery.attempt_count == MAX_ATTEMPTS
+
+    async with SessionFactory() as own:
+        redelivered = await WebhookService(own).redeliver(workspace_id, delivery.id)
+    assert redelivered.attempt_count == MAX_ATTEMPTS - 1
+
+
 async def test_delivery_interrupted_mid_request_is_retried(app, monkeypatch):
     """A process that stops during the request must not strand the delivery.
 
     A deploy cancels the dispatcher this way; a crash leaves the same row.
     """
-    from datetime import timedelta
-
-    from src.core.dates import now_utc
-    from src.services import webhooks
-
     workspace_id = str(uuid.uuid4())
     sending = asyncio.Event()
     sent = 0
@@ -383,7 +471,7 @@ async def test_delivery_interrupted_mid_request_is_retried(app, monkeypatch):
     await asyncio.gather(interrupted, return_exceptions=True)
 
     later = now_utc() + timedelta(hours=1)
-    monkeypatch.setattr(webhooks, "now_utc", lambda: later)
+    monkeypatch.setattr("src.services.webhooks.now_utc", lambda: later)
     assert await dispatch(accept) == 1
     assert sent == 1
     async with SessionFactory() as own:
@@ -568,11 +656,6 @@ async def test_redeliver_resets_failed(app):
 
 
 def _delivery(subscription_id: str, workspace_id: str = WS1):
-    from datetime import timedelta
-
-    from src.core.dates import now_utc
-    from src.models.webhook import WebhookDelivery
-
     return WebhookDelivery(
         id=str(uuid.uuid4()),
         subscription_id=subscription_id,
