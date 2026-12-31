@@ -85,8 +85,8 @@ export function AuditLogTable({
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const isLoading = query.isPending;
   // refine types the query result without `isError`; without it a refusal falls
-  // through to `rows.length === 0` and claims the log is empty. Gating on the
-  // row count keeps a failed background refetch from blanking loaded rows.
+  // through to `rows.length === 0` and claims the log is empty. A failed
+  // refetch keeps the loaded rows, so the failure row is shown with them.
   const { isError = false, error } = query as unknown as {
     isError?: boolean;
     error?: unknown;
@@ -126,16 +126,17 @@ export function AuditLogTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {isLoading ? (
-              <EmptyRow colSpan={colSpan}>Loading…</EmptyRow>
-            ) : failed ? (
+            {isError && (
               <EmptyRow colSpan={colSpan}>
                 Could not load audit entries. {errorMessage(error)}{" "}
                 <Button variant="outline" size="sm" onClick={() => query.refetch()}>
                   Try again
                 </Button>
               </EmptyRow>
-            ) : rows.length === 0 ? (
+            )}
+            {isLoading ? (
+              <EmptyRow colSpan={colSpan}>Loading…</EmptyRow>
+            ) : failed ? null : rows.length === 0 ? (
               <EmptyRow colSpan={colSpan}>No audit entries yet.</EmptyRow>
             ) : (
               rows.map((entry) => (
@@ -190,7 +191,7 @@ export function AuditLogTable({
           </TableBody>
         </Table>
       </div>
-      {!failed && (
+      {!isLoading && !failed && (
         <div className="flex items-center justify-between border-t px-4 py-3">
           <span className="text-muted-foreground text-sm">
             Showing {total === 0 ? 0 : (current - 1) * PAGE_SIZE + 1}–
