@@ -9,14 +9,16 @@ const permissionSource = readFileSync(
 );
 
 // CONV-AUTH-04: routes outside the authenticated layout are exactly the
-// documented public set. Absolute paths live outside the "/" layout;
-// relative paths are nested inside it.
+// documented public set.
 test("only documented public routes sit outside the authenticated layout", () => {
-  const absolute = new Set<string>();
-  for (const m of appSource.matchAll(/path="(\/[^"]*)"/g)) {
-    absolute.add(m[1]);
+  // Relies on prettier output: the closing tag has the opening tag's indentation.
+  const layout = appSource.match(/^( *)<Route\s+path="\/"[\s\S]*?^\1<\/Route>/m)?.[0];
+  assert.ok(layout && layout.includes('<Authenticated key="app"'), "authenticated layout route not found");
+  const outside = new Set<string>();
+  for (const m of appSource.replace(layout, "").matchAll(/path="([^"]*)"/g)) {
+    outside.add(m[1]);
   }
-  absolute.delete("/");
+  outside.delete("*");
   const expected = new Set([
     "/login",
     "/register",
@@ -27,9 +29,9 @@ test("only documented public routes sit outside the authenticated layout", () =>
     "/verify-email",
   ]);
   for (const p of expected) {
-    assert.ok(absolute.has(p), `public route ${p} is missing`);
+    assert.ok(outside.has(p), `public route ${p} is missing`);
   }
-  for (const p of absolute) {
+  for (const p of outside) {
     assert.ok(expected.has(p), `route ${p} sits outside the authenticated layout`);
   }
 });
@@ -71,12 +73,15 @@ test("every resource has a permission-map entry except documented exceptions", (
 // CONV-FE-01: every resource declaring a create action has a matching route.
 test("every create action has a matching create route", () => {
   const withCreate = new Set<string>();
-  for (const m of appSource.matchAll(/name:\s*"([^"]+)"[^}]*create:\s*"([^"]+)"/g)) {
-    withCreate.add(m[1]);
-    const routePath = m[2].replace(/^\//, "");
+  // One chunk per resource, so a nested object before `create` does not hide it.
+  for (const chunk of appSource.split(/(?=\bname:\s*")/)) {
+    const name = chunk.match(/^name:\s*"([^"]+)"/)?.[1];
+    const create = chunk.match(/\bcreate:\s*"([^"]+)"/)?.[1];
+    if (!name || !create) continue;
+    withCreate.add(name);
     assert.ok(
-      appSource.includes(`path="${routePath}"`),
-      `resource ${m[1]} declares create ${m[2]} with no matching route`,
+      appSource.includes(`path="${create.replace(/^\//, "")}"`),
+      `resource ${name} declares create ${create} with no matching route`,
     );
   }
   const expected = new Set(["workspaces", "api-keys", "webhooks"]);
