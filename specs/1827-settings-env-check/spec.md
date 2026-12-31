@@ -14,15 +14,14 @@ documentation.
 
 **Independent test**: introduce a new setting without a matching template
 entry and run the convention verification; observe the failure naming the
-setting. Remove the setting again and observe the verification passing
-silently.
+setting. Remove the setting again and observe the verification passing.
 
 **Acceptance scenarios**:
 1. Given a new setting with no matching template entry, When the convention
    verification runs, Then it reports the missing setting name and exits
    non-zero.
 2. Given every setting has a matching template entry, When the convention
-   verification runs, Then it prints nothing and exits zero.
+   verification runs, Then it reports the rule as passing and exits zero.
 
 ### User Story 2 - Operator finds every tunable documented in the environment template (Priority: P1)
 
@@ -65,19 +64,24 @@ and run the verification; observe it passing.
   against the environment template and report the name of each setting with
   no entry.
 - **FR-002**: The verification MUST exit non-zero when any setting is missing
-  and MUST produce no output and exit zero when none is missing.
+  or any template entry is stale, and exit zero otherwise.
 - **FR-003**: A commented-out template entry MUST count as present.
 - **FR-004**: The two missing rate-limit tunables MUST each gain a template
   entry with an explanatory comment, using active values.
+  `EXTENSION_MODULES` also has no entry; it MUST gain a commented-out one, so
+  that copying the template leaves the setting unset.
 - **FR-005**: The known-deviations record MUST carry no exception for this
   rule after the fix.
 - **FR-006**: The verification MUST run as part of the standard and CI
   verification so that pull requests exercise it.
+- **FR-007**: The verification MUST report each template entry, active or
+  commented out, that names neither a field of a `settings.py` under
+  `apps/api/src/` nor `EMBEDDED_DB_DIR`.
 
 ## Acceptance Criteria
 
-- **AC-1**: On the finished branch the verification prints nothing and exits
-  zero (covers FR-002, FR-005 in effect).
+- **AC-1**: On the finished branch the verification passes and exits zero
+  (covers FR-002, FR-005 in effect).
 - **AC-2**: Adding a setting without a template entry makes the verification
   print the missing name and exit non-zero (covers FR-001, FR-002).
 - **AC-3**: A commented-out entry for a setting makes the verification treat
@@ -89,6 +93,8 @@ and run the verification; observe it passing.
 - **AC-6**: The verification is wired into the standard and CI verification
   path, so a pull request adding an undocumented setting fails before merge
   (covers FR-006).
+- **AC-7**: Adding a template entry without a setting makes the verification
+  print the stale name and exit non-zero (covers FR-002, FR-007).
 
 ## Edge Cases
 
@@ -96,8 +102,8 @@ and run the verification; observe it passing.
   uppercase template form without false reports.
 - Indented lines that declare no setting (validators, methods, nested
   configuration blocks) do not produce spurious missing reports.
-- Template entries with leading whitespace before the comment marker still
-  count as present.
+- Spaces between the comment marker and the name are allowed; the marker or
+  name itself starts the line.
 - A setting removed from the application while its template entry remains
   makes the verification report the entry as stale.
 
@@ -119,8 +125,6 @@ and run the verification; observe it passing.
   neighbouring plain-value entries. Their template lines use active values
   (chosen by agent from the settings definition and surrounding template
   style).
-- Q: Should the check extend the planned conventions script or stand alone
-  beside the existing check scripts? -> A: Either satisfies this spec; the
-  plan stage chooses following the repository's existing check-script
-  pattern. The spec constrains only the observable behaviour (chosen by
-  agent per the issue's stated latitude).
+- Q: Should the check extend the conventions script or stand alone beside the
+  existing check scripts? -> A: It is part of `scripts/check-conventions.sh`,
+  which `make conventions-check` and CI already run.

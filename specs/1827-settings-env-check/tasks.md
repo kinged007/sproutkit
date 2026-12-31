@@ -2,7 +2,7 @@
 
 ## Phase 1 — Setup and reproduction
 
-- [ ] T001 [AC-2] `scripts/check-settings-env.sh` — run the issue's one-liner on the untouched tree; confirm output is exactly three lines (`missing EXTENSION_MODULES`, `missing AUTH_IP_MAIL_MAX_ATTEMPTS`, `missing AUTH_IP_MAIL_WINDOW_SECONDS`)
+- [ ] T001 [AC-2] `apps/api/src/settings.py` — run the issue's one-liner on the untouched tree; confirm output is exactly three lines (`missing EXTENSION_MODULES`, `missing AUTH_IP_MAIL_MAX_ATTEMPTS`, `missing AUTH_IP_MAIL_WINDOW_SECONDS`)
 - [ ] T002 [AC-1] `apps/api/.env.example` — confirm all three names absent (`grep -n -i "extension\|AUTH_IP_MAIL"` finds nothing) and note neighbour style at `AUTH_REGISTER_RATE_LIMIT_*` lines for the fix
 
 ## Phase 2 — Implementation
