@@ -334,11 +334,6 @@ async def test_delivery_interrupted_mid_request_is_retried(app, monkeypatch):
 
     A deploy cancels the dispatcher this way; a crash leaves the same row.
     """
-    from datetime import timedelta
-
-    from src.core.dates import now_utc
-    from src.services import webhooks
-
     workspace_id = str(uuid.uuid4())
     sending = asyncio.Event()
     sent = 0
@@ -383,7 +378,7 @@ async def test_delivery_interrupted_mid_request_is_retried(app, monkeypatch):
     await asyncio.gather(interrupted, return_exceptions=True)
 
     later = now_utc() + timedelta(hours=1)
-    monkeypatch.setattr(webhooks, "now_utc", lambda: later)
+    monkeypatch.setattr("src.services.webhooks.now_utc", lambda: later)
     assert await dispatch(accept) == 1
     assert sent == 1
     async with SessionFactory() as own:
@@ -568,11 +563,6 @@ async def test_redeliver_resets_failed(app):
 
 
 def _delivery(subscription_id: str, workspace_id: str = WS1):
-    from datetime import timedelta
-
-    from src.core.dates import now_utc
-    from src.models.webhook import WebhookDelivery
-
     return WebhookDelivery(
         id=str(uuid.uuid4()),
         subscription_id=subscription_id,
