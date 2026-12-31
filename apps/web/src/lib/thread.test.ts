@@ -29,3 +29,16 @@ test("a removed optimistic row does not come back", () => {
 test("an older page is added after the held messages, without duplicates", () => {
   assert.deepEqual(ids(unionThread([row(4), row(3)], [row(3), row(2), row(1)])), ["m4", "m3", "m2", "m1"]);
 });
+
+test("messages with the same time are ordered by id, newest first", () => {
+  assert.deepEqual(ids(unionThread([row(1, "c")], [row(1, "b"), row(1, "a")])), ["c", "b", "a"]);
+  assert.deepEqual(ids(unionThread([row(1, "b")], [row(1, "c"), row(1, "a")])), ["c", "b", "a"]);
+});
+
+test("an older page keeps the message being sent", () => {
+  assert.deepEqual(ids(unionThread([row(3, "optimistic-1"), row(2)], [row(1)])), ["optimistic-1", "m2", "m1"]);
+});
+
+test("replacing the held messages keeps the message being sent", () => {
+  assert.deepEqual(ids(mergeThread([row(9, "optimistic-1"), row(2)], [row(8), row(7)])), ["optimistic-1", "m8", "m7"]);
+});

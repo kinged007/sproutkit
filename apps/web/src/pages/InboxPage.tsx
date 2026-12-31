@@ -31,7 +31,7 @@ import {
   partitionConversations,
   shouldFetchNextPage,
 } from "../lib/support-conversation";
-import { mergeThread, OPTIMISTIC_ID_PREFIX } from "../lib/thread";
+import { mergeThread, newestFirst, OPTIMISTIC_ID_PREFIX } from "../lib/thread";
 import type { Notification, Conversation, Message, Identity, Member, SupportUser } from "../types";
 import { getDisplayName, getDisplayNameFromRow } from "../types";
 import { ComposeDialog } from "../components/inbox/ComposeDialog";
@@ -482,6 +482,11 @@ export function InboxPage() {
     const older = (data?.data ?? []) as Message[];
     // The observer may have moved to another conversation while loading.
     if (isError || !data || older.some((m) => m.conversation_id !== conversationId)) return;
+    // Offsets have moved past everything held: more than a page arrived unseen.
+    if (!older.some((m) => newestFirst(m, messages[0]) > 0)) {
+      await messagesQuery.refetch();
+      return;
+    }
     // Read after the request: the reader may have scrolled during it.
     const scroller = threadRef.current;
     if (scroller) {
@@ -512,6 +517,8 @@ export function InboxPage() {
     if (!before || !scroller) return;
     scrollBeforeOlderRef.current = null;
     scroller.scrollTop = before.top + scroller.scrollHeight - before.height;
+    // The last page removes the focused button, which leaves focus on the body.
+    if (!hasOlder && document.activeElement === document.body) scroller.focus({ preventScroll: true });
   }, [messages[0]?.id]);
 
   // Mark read when conversation opened – also clears the grouped notification pointer for that conversation
@@ -1236,7 +1243,7 @@ export function InboxPage() {
                 </div>
 
                 {/* Messages */}
-                <div ref={threadRef} data-testid="thread-messages" className="relative flex-1 overflow-y-auto p-4">
+                <div ref={threadRef} tabIndex={-1} data-testid="thread-messages" className="relative flex-1 overflow-y-auto p-4">
                   {/* A failed refetch keeps the cached messages. The note is sticky at the
                       top edge of the scroller, so it stays visible at any scroll position
                       — including the auto-scrolled-to-newest reading state.

@@ -138,6 +138,58 @@ test.describe("inbox thread paging", () => {
     await expect(thread.getByText(/^note \d+\.$/)).toHaveCount(151);
   });
 
+  test("loading older messages keeps the message being sent", async ({ page }) => {
+    await mockApi(page, { signedIn: true, lists: { conversations: [CONVERSATION] } });
+    await mockThread(page, rows(150));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/v1/conversations/conv-1/messages", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      await held;
+      return route.fulfill({ status: 201, json: { ...message(151), sender_id: "user-1" } });
+    });
+    const thread = await openThread(page);
+    await page.locator(".ProseMirror").fill("note 151.");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(thread.getByText("note 151.", { exact: true })).toHaveCount(1);
+
+    await olderButton(page).click();
+    await expect(thread.getByText("note 1.", { exact: true })).toHaveCount(1);
+    await expect(thread.getByText("note 151.", { exact: true })).toHaveCount(1);
+    release();
+    await expect(thread.getByText(/^note \d+\.$/)).toHaveCount(151);
+  });
+
+  // No gateway: the socket never connects, so nothing tells the client about new rows.
+  test("loading older messages still advances when the thread has fallen behind", async ({ page }) => {
+    await mockApi(page, { signedIn: true, lists: { conversations: [CONVERSATION] } });
+    const messages = rows(150);
+    await mockThread(page, messages);
+    const thread = await openThread(page);
+    await expect(thread.getByText("note 150.", { exact: true })).toHaveCount(1);
+    messages.push(...rows(300).slice(150));
+
+    await olderButton(page).click();
+    await expect(thread.getByText("note 300.", { exact: true })).toHaveCount(1);
+    await expect(thread.getByText(/^note \d+\.$/)).toHaveCount(100);
+    await olderButton(page).click();
+    await expect(thread.getByText(/^note \d+\.$/)).toHaveCount(200);
+    await olderButton(page).click();
+    await expect(thread.getByText(/^note \d+\.$/)).toHaveCount(300);
+    await expect(olderButton(page)).toHaveCount(0);
+  });
+
+  test("focus moves to the thread when the last older page removes the button", async ({ page }) => {
+    await mockApi(page, { signedIn: true, lists: { conversations: [CONVERSATION] } });
+    await mockThread(page, rows(150));
+    const thread = await openThread(page);
+
+    await olderButton(page).press("Enter");
+
+    await expect(olderButton(page)).toHaveCount(0);
+    await expect(thread).toBeFocused();
+  });
+
   test("a failed load of older messages says so and can be retried", async ({ page }) => {
     await mockApi(page, { signedIn: true, lists: { conversations: [CONVERSATION] } });
     await mockThread(page, rows(150));
