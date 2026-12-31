@@ -192,18 +192,33 @@ checked out and the old `api` container still in place:
 
 ```bash
 dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
-dc build
-dc stop api
-dc cp api:/root/.local/share/sproutkit/storage ./storage-backup
-dc up --no-start api
-dc cp ./storage-backup/. api:/data/storage
-dc up -d
+dc build &&
+  mkdir storage-backup &&
+  dc stop api &&
+  dc cp api:/root/.local/share/sproutkit/storage/. ./storage-backup &&
+  dc cp api:/root/.local/share/sproutkit/storage - | tar -t | awk '!/\/$/ {n++} END {print n+0}' &&
+  find storage-backup -type f | wc -l
 ```
 
-Do not run `docker compose down` first: it removes the old container and the
-files with it. The copy also works if you had mounted your own volume at the old
-path. If the first `cp` reports that the path does not exist, no file was ever
-uploaded. Delete `storage-backup` after you have checked that downloads work.
+The last two commands print the number of files in the container and in the
+copy. Continue only if both are printed and equal:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc up --no-start api &&
+  dc cp ./storage-backup/. api:/data/storage &&
+  dc up -d
+```
+
+If the copy in the first block reports `Could not find the file`, no file was ever
+uploaded: run `dc up -d`. After any other failure, or if the numbers
+differ, do not run `dc up`, which recreates the container; fix the cause, rename
+`storage-backup` and run the first block again. Do not delete an existing
+`storage-backup`: after the second block has started, it can be the only copy. If the second block fails, keep
+`storage-backup` and run that block again. Do not run `docker compose down`
+first: it removes the old container and the files with it. The copy also works
+if you had mounted your own volume at the old path. Delete `storage-backup`
+after you have checked that downloads work.
 
 ## Retention
 
