@@ -4,7 +4,7 @@
 > ID. Changing one needs the maintainer
 > ([ADMISSION.md §5](ADMISSION.md#5-what-needs-the-maintainer)).
 >
-> **Status:** Proposed. D-01 to D-06 are already agreed; D-07 to D-12 are accepted by merging the PR
+> **Status:** Proposed. D-01 to D-06 are already agreed; D-07 to D-13 are accepted by merging the PR
 > that adds each. This file becomes their canonical record when merged. Open items are at the
 > bottom and are **not** decided.
 
@@ -50,6 +50,12 @@ so the hook set would become the boundary of what adopters can do — the limita
 rules out.
 
 **Means:** ADMISSION Gate 3. Edit points are kept few, small, stable and documented instead.
+
+**Clarified:** project seams are not the hooks this decision rules out. A seam — `register*`
+functions and plain-data exports in project-owned files (ADMISSION Gate 3) — adds adopter
+resources alongside template behaviour, and the template runs unchanged without it. A
+hook or override layer that wraps or replaces template behaviour is what D-03 rejects.
+The shipped demos under `apps/*/src/project/**` are seams, not exceptions.
 
 ---
 
@@ -106,7 +112,7 @@ not need individual sign-off. Only the items in ADMISSION §5 go to the maintain
 
 ## D-07 — Changes reach `main` only by promotion
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-11-23
 
 **Decision:** Work flows through three branches. Fleet PRs are squash-merged into `dev`, one
 commit per PR carrying `Area:` and `Release-note:` lines. A scheduled promotion verifies a
@@ -125,7 +131,7 @@ workflow and its cadence are tracked in issue #1873.
 
 ## D-08 — Focus is set by milestones; VISION is static
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-12-01
 
 **Decision:** The current focus is the set of started milestones. Each milestone is a GitHub
 milestone and one issue in the project plan; the issue's status says whether the milestone is
@@ -135,13 +141,15 @@ started (`todo`, `in_progress`) or not (`backlog`). The maintainer starts a mile
 
 **Means:** ADMISSION Gate 0 admits a change that belongs to a started milestone, a security
 fix, or a fix restoring documented behaviour. Work in a milestone that is not started is
-assessed and deferred (`backlog`), not built. This replaces D-05.
+assessed and deferred (`backlog`), not built. The public record of "started" is the first
+line of the milestone's GitHub description (`Status: started`); the plan issue's status
+mirrors it for the maintainer and is not the record contributors rely on. This replaces D-05.
 
 ---
 
 ## D-09 — Localisation is plumbing, built first
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-12-03
 
 **Decision:** Localisation is plumbing (P4): almost every B2B SaaS needs it and none
 differentiates on it. The API and the web app both support more than one language. The
@@ -159,7 +167,7 @@ dependencies the milestone needs are approved separately (ADMISSION §5).
 
 ## D-10 — The designated-support listing has a fixed order and no client query
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-12-13
 
 **Decision:** `GET /members/support-users` deviates from CONV-API-02: it does not parse the
 query with `parse_query` or apply it with `apply_query`, and it returns the whole designated
@@ -175,7 +183,7 @@ conversations list, which also builds its list queries without `apply_query`.
 
 ## D-11 — The linked-identities listing has a fixed order and no client query
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-12-14
 
 **Decision:** `GET /auth/oauth/identities` deviates from CONV-API-02: it does not parse the
 query with `parse_query` or apply it with `apply_query`, and it returns the caller's whole
@@ -192,7 +200,7 @@ conversations list and the designated-support listing (D-10), which have the sam
 
 ## D-12 — The notification-types listing has a fixed order and no client query
 
-**Accepted:** pending — accepted when the maintainer merges the PR that adds it
+**Accepted:** 2026-12-14
 
 **Decision:** `GET /notifications/types` deviates from CONV-API-02: it does not parse the
 query with `parse_query` or apply it with `apply_query`, and it returns the whole registry
@@ -207,13 +215,29 @@ listing (D-11), which have the same shape.
 
 ---
 
+## D-13 — The scheduled daily digest calls delivery code directly
+
+**Accepted:** 2026-12-14
+
+**Decision:** the scheduled daily digest job deviates from CONV-EVT-01: instead of
+publishing a `notifications.requested` request, the job calls
+`NotificationService.send_daily_digests` directly with the job session. Publishing per
+recipient would create a notification row, require a workspace and resolve per-type
+channels, while the digest is a global, no-row aggregate owned by delivery code and
+invoked directly by the job; no row is created.
+
+**Means:** the deviation is recorded under CONV-EVT-01 in
+[CONVENTIONS.md](../architecture/CONVENTIONS.md) Known deviations.
+
+---
+
 ## Open — not decided
 
 ### O-1 — Repository visibility
 
-Measured 2026-11-17 18:16 CET: `private: true`, `is_template: false`. While private, nobody
-can adopt it, so D-01 cannot be met. "Use this template" is also unavailable until the
-template flag is set.
+Measured 2026-12-16: `private: false`, `visibility: public`, `is_template: false`. The
+repository is public, so it can be adopted and D-01 can be met. "Use this template" is
+still unavailable until the template flag is set.
 
-**Status (2026-11-18): deferred.** The repository stays private until the clean-up before the
-first release is done. Visibility and the template flag change together at that point.
+**Status (2026-12-16): visibility decided — public.** The template flag remains open:
+setting it is a maintainer decision (ADMISSION §5, repository visibility).
