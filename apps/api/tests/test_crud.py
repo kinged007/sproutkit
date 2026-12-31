@@ -285,6 +285,22 @@ def test_parse_sort_dialect_symmetry_for_well_formed_queries():
 
 
 @pytest.mark.parametrize(
+    ("query_string", "expected"),
+    [
+        ("filter[status]=a", ("status", "eq", "a")),
+        ("filter[status][in]=a,b", ("status", "in", "a,b")),
+        ("filter[status][nin]=a", ("status", "nin", "a")),
+        ("filter[status][isnull]=1", ("status", "isnull", "1")),
+        ("filter[created_at][gt]=2026-01-01", ("created_at", "gt", "2026-01-01")),
+    ],
+)
+def test_parse_splits_the_bracket_filter_style(query_string, expected):
+    spec, err = _parse(query_string)
+    assert err is None
+    assert spec.filters == [expected]
+
+
+@pytest.mark.parametrize(
     ("column", "op", "value", "expected"),
     [
         (User.is_active, "eq", "true", True),

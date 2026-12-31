@@ -649,3 +649,15 @@ async def test_workspace_lists_tiebreaker_on_explicit_sort(app_client):
         assert resp.status_code == 200, (url, resp.text)
         # Without the `id` tiebreaker the tied ids come back in insertion order.
         assert _tied_ids(resp.json(), ids) == sorted(ids, reverse=True), url
+
+
+async def test_admin_user_search_refuses_an_operator_it_cannot_apply(app_client):
+    client, tokens = await _superuser_client(app_client)
+    headers = auth_headers(tokens)
+    for query in ("search_like=plain", "filter[search][contains]=plain"):
+        resp = await client.get(f"/api/v1/admin/users?{query}", headers=headers)
+        assert [u["email"] for u in resp.json()] == ["plain@example.com"], query
+    for query in ("search_ne=plain", "filter[search][ne]=plain"):
+        resp = await client.get(f"/api/v1/admin/users?{query}", headers=headers)
+        assert resp.status_code == 422, query
+        assert resp.json()["code"] == "query_operator_unsupported", query

@@ -5,7 +5,7 @@ import logging
 from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.crud import InvalidQuery, apply_query, parse_query
+from src.api.crud import InvalidQuery, apply_query, parse_query, require_operator
 from src.api.deps import (
     get_container,
     get_current_user,
@@ -94,24 +94,25 @@ async def list_conversations(
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
 ):
-    try:
-        spec = parse_query(request)
-    except InvalidQuery as exc:
-        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
-
     # `archived` and `q` are not columns: the service turns them into the
     # participant join and the cross-field search, so they leave the spec
     # before `apply_query`, which rejects any filter not in the allowlist.
     archived_raw: str | None = None
     q: str | None = None
     column_filters = []
-    for fname, op, value in spec.filters:
-        if fname == "archived":
-            archived_raw = value
-        elif fname == "q":
-            q = value
-        else:
-            column_filters.append((fname, op, value))
+    try:
+        spec = parse_query(request)
+        for fname, op, value in spec.filters:
+            if fname == "archived":
+                require_operator(op, "eq")
+                archived_raw = value
+            elif fname == "q":
+                require_operator(op, "eq", "contains")
+                q = value
+            else:
+                column_filters.append((fname, op, value))
+    except InvalidQuery as exc:
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
     spec.filters = column_filters
     # `parse_query` skips a bare `?q=` (cross-field search is the caller's).
     q = request.query_params.get("q", q)
