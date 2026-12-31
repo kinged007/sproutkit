@@ -27,7 +27,7 @@ jobs:
           enable-cache: true
           python-version: "3.12"
       - run: cd apps/api && uv sync --extra dev
-      - run: cd apps/api && uv run ruff check . && uv run ruff format --check .
+      - run: make api-lint
 
   api-test:
     runs-on: ubuntu-latest
@@ -105,6 +105,14 @@ jobs:
           python-version: "3.12"
       - run: cd apps/api && uv sync --extra dev
       - run: make db-check
+
+  conventions-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - run: make conventions-check
 
   upgrade-check:
     if: github.repository == 'kinged007/saas-template'
