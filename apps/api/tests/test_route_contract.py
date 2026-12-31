@@ -1,7 +1,12 @@
 """Route contract checks (CONV-API-02/03/04/06)."""
 
+import ast
 import inspect
 import re
+import textwrap
+from pathlib import Path
+
+from fastapi import APIRouter, Response
 
 # POST without 201 that are actions, not resource creates. Keyed by
 # (method, path) with one reason each.
@@ -63,28 +68,38 @@ def _source_of(endpoint) -> str:
         return ""
 
 
-def test_delete_routes_declare_204(app):
+API_DIR = Path(__file__).resolve().parents[1] / "src" / "api"
+
+
+def _delete_failures(routes) -> list[str]:
     failures = []
-    for path, route in _iter_routes(app.routes):
+    for path, route in _iter_routes(routes):
         for method in route.methods or []:
             if method != "DELETE":
                 continue
             if route.status_code != 204:
                 failures.append(f"{method} {path} declares {route.status_code}")
-    assert not failures, "DELETE must declare 204:\n" + "\n".join(sorted(failures))
+    return sorted(failures)
+
+
+def test_delete_routes_declare_204(app):
+    failures = _delete_failures(app.routes)
+    assert not failures, "DELETE must declare 204:\n" + "\n".join(failures)
 
 
 def test_delete_check_names_method_and_path():
-    # Synthetic negative: predicate must name method and path.
-    method, path, status_code = "DELETE", "/api/v1/demo", 200
-    assert status_code != 204
-    msg = f"{method} {path} declares {status_code}"
-    assert "/api/v1/demo" in msg and "DELETE" in msg
+    router = APIRouter()
+
+    @router.delete("/demo")
+    async def delete_demo():
+        return None
+
+    assert _delete_failures(router.routes) == ["DELETE /demo declares None"]
 
 
-def test_post_creates_declare_201(app):
+def _post_failures(routes) -> list[str]:
     failures = []
-    for path, route in _iter_routes(app.routes):
+    for path, route in _iter_routes(routes):
         for method in route.methods or []:
             if method != "POST":
                 continue
@@ -93,37 +108,48 @@ def test_post_creates_declare_201(app):
             if (method.lower(), path) in ACTION_ALLOWLIST:
                 continue
             failures.append(f"{method} {path} declares {route.status_code}")
-    assert not failures, "POST must declare 201 or be allowlisted:\n" + "\n".join(sorted(failures))
+    return sorted(failures)
+
+
+def test_post_creates_declare_201(app):
+    failures = _post_failures(app.routes)
+    assert not failures, "POST must declare 201 or be allowlisted:\n" + "\n".join(failures)
 
 
 def test_post_check_names_method_and_path():
-    method, path, status_code = "POST", "/api/v1/widgets", 200
-    assert status_code != 201 and (method.lower(), path) not in ACTION_ALLOWLIST
-    msg = f"{method} {path} declares {status_code}"
-    assert "POST" in msg and "/api/v1/widgets" in msg
+    router = APIRouter()
+
+    @router.post("/widgets")
+    async def create_widget():
+        return None
+
+    assert _post_failures(router.routes) == ["POST /widgets declares None"]
+
+
+def _called_names(function) -> set[str]:
+    """Names called in the function body; comments and strings do not count."""
+    tree = ast.parse(textwrap.dedent(_source_of(function)))
+    funcs = [node.func for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    return {getattr(f, "id", None) or getattr(f, "attr", "") for f in funcs}
 
 
 def _uses_apply_query(endpoint) -> bool:
-    src = _source_of(endpoint)
-    if "apply_query" in src:
+    called = _called_names(endpoint)
+    if "apply_query" in called:
         return True
-    # One-level transitive: helper in same file that calls apply_query.
-    try:
-        module = inspect.getmodule(endpoint)
-        if module is None:
-            return False
-        for helper_name in re.findall(r"_apply_\w+|_build_\w+", src):
-            helper = getattr(module, helper_name, None)
-            if helper and "apply_query" in _source_of(helper):
+    # One level of helpers defined in the route's own module.
+    module = inspect.getmodule(endpoint)
+    for name in called:
+        helper = getattr(module, name, None)
+        if inspect.isfunction(helper) and helper.__module__ == module.__name__:
+            if "apply_query" in _called_names(helper):
                 return True
-    except Exception:
-        return False
     return False
 
 
-def test_list_routes_use_shared_helper(app):
+def _list_failures(routes) -> list[str]:
     failures = []
-    for path, route in _iter_routes(app.routes):
+    for path, route in _iter_routes(routes):
         src = _source_of(route.endpoint)
         if "X-Total-Count" not in src:
             continue
@@ -139,32 +165,38 @@ def test_list_routes_use_shared_helper(app):
             continue
         methods = ",".join(sorted(route.methods or []))
         failures.append(f"{methods} {path} sets X-Total-Count without apply_query")
-    assert not failures, "X-Total-Count requires apply_query:\n" + "\n".join(sorted(failures))
+    return sorted(failures)
 
 
-def test_xtc_check_names_method_and_path():
-    method, path = "GET", "/api/v1/demo"
-    msg = f"{method} {path} sets X-Total-Count without apply_query"
-    assert "GET" in msg and "/api/v1/demo" in msg
+def test_list_routes_use_shared_helper(app):
+    failures = _list_failures(app.routes)
+    assert not failures, "X-Total-Count requires apply_query:\n" + "\n".join(failures)
 
 
-def test_no_jsonresponse_for_errors(app):
-    failures = []
-    for path, route in _iter_routes(app.routes):
-        src = _source_of(route.endpoint)
-        if "JSONResponse" in src:
-            methods = ",".join(sorted(route.methods or []))
-            failures.append(f"{methods} {path}")
-    assert not failures, "no JSONResponse for errors:\n" + "\n".join(sorted(failures))
+def test_list_check_names_method_and_path():
+    router = APIRouter()
+
+    @router.get("/demo")
+    async def list_demo(response: Response):
+        # apply_query named in a comment is not a call.
+        response.headers["X-Total-Count"] = "0"
+        return []
+
+    assert _list_failures(router.routes) == ["GET /demo sets X-Total-Count without apply_query"]
 
 
-def test_no_isoformat_in_routes():
-    import pathlib
+def test_no_jsonresponse_for_errors():
+    # Whole files, so a response built in a helper is caught too.
+    failures = [
+        f.name for f in (API_DIR / "routes").glob("*.py") if "JSONResponse" in f.read_text()
+    ]
+    assert not failures, f"no JSONResponse for errors: {failures}"
 
-    failures = []
-    for f in pathlib.Path("src/api/routes").glob("*.py"):
-        if "isoformat" in f.read_text():
-            failures.append(f.name)
-    # Also check endpoint sources via app introspection would duplicate;
-    # file scan is the convention check.
-    assert not failures, f"isoformat in routes: {failures}"
+
+def test_no_isoformat_in_api():
+    failures = [
+        str(f.relative_to(API_DIR))
+        for f in API_DIR.rglob("*.py")
+        if re.search(r"\.isoformat\(", f.read_text())
+    ]
+    assert not failures, f"isoformat() in api: {failures}"
