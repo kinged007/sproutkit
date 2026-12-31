@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { API_URL } from "@/providers/dataProvider";
+import { detailMessage } from "@/utils/errorMessage";
 
 export function ResetPasswordPage() {
   const [params] = useSearchParams();
@@ -27,7 +28,7 @@ export function ResetPasswordPage() {
       });
       if (!resp.ok) {
         const detail = (await resp.json().catch(() => null))?.detail;
-        throw new Error(detail || "Reset failed — the link may have expired");
+        throw new Error(detailMessage(detail) ?? "Reset failed — the link may have expired");
       }
       setDone(true);
     } catch (err) {
@@ -67,7 +68,11 @@ export function ResetPasswordPage() {
                   minLength={8}
                 />
               </div>
-              {error && <p className="text-destructive text-sm">{error}</p>}
+              {error && (
+                <p role="alert" className="text-destructive text-sm">
+                  {error}
+                </p>
+              )}
               <Button type="submit" disabled={pending}>
                 {pending ? "Updating…" : "Update password"}
               </Button>
