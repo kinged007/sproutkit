@@ -235,15 +235,40 @@ encryption keys.
 
 - **Postgres** (`DATABASE_URL` set): with a managed database, use the
   provider's automated backups (e.g. RDS snapshots with point-in-time
-  recovery). For ad-hoc dumps, remove `+asyncpg` from the address first,
-  because `pg_dump` and `psql` do not accept it. Use a `pg_dump` that is at
-  least as new as the server, and restore into an empty database:
+  recovery). For ad-hoc dumps, turn the address into one `pg_dump` and `psql`
+  accept: remove `+asyncpg`, and rename the query parameter `ssl` to
+  `sslmode`. Delete any other parameter that only asyncpg knows, such as
+  `prepared_statement_cache_size`, and write `ssl=true` as `sslmode=require`.
+  Use a `pg_dump` that is at least as new as the server, and restore into an
+  empty database:
 
   ```bash
-  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//')
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=/\1sslmode=/')
   pg_dump --no-owner "$DB_URL" > backup.sql
   psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
   ```
+
+- **Compose stack** (`docker-compose.prod.yml`): its database is reachable only
+  inside the compose network, so run the tools in the `postgres` service. From
+  the repository root:
+
+  ```bash
+  C="docker compose -f infra/docker/docker-compose.prod.yml"
+  $C exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql
+  ```
+
+  To restore, stop the API and replace the database. `dropdb` deletes the
+  current data:
+
+  ```bash
+  $C stop api
+  $C exec -T postgres dropdb --force -U sproutkit sproutkit
+  $C exec -T postgres createdb -U sproutkit sproutkit
+  $C exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql
+  $C up -d
+  ```
+
+  Put the uploaded files back before the last command.
 
 - **Embedded Postgres** (default dev, data dir from `src/db/embedded.py`):
   stop the API (the server owns the data dir), then copy the whole data
