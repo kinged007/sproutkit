@@ -21,7 +21,7 @@ from src.db.session import SessionFactory
 from src.jobs.builtin import storage_cleanup
 from src.jobs.registry import job_registry
 from src.models.stored_file import StoredFile
-from src.services.stored_files import StoredFileService
+from src.services.stored_files import StoredFileService, SweepDeterminationError
 from src.storage.base import AccessDenied, ListPage, StorageUnavailable, StoredObject
 from src.storage.local import LocalStorageAdapter
 from src.storage.memory import MemoryStorageAdapter
@@ -362,6 +362,17 @@ async def test_ready_pages_on_postgres(pg_session_factory):  # noqa: F811
     assert set(seen) == {f"ws/{n}.txt" for n in range(5)}
 
 
+async def test_empty_storage_with_ready_records_deletes_nothing(tmp_path):
+    ready = await _add_record(str(uuid.uuid4()), "a/ready", status="ready", created_at=OLD)
+    pending = await _add_record(str(uuid.uuid4()), "a/pending", status="pending", created_at=OLD)
+
+    with pytest.raises(SweepDeterminationError, match="storage is empty"):
+        await _sweep(LocalStorageAdapter(root=tmp_path / "empty"))
+
+    assert await _record_by_id(ready) is not None
+    assert await _record_by_id(pending) is not None
+
+
 async def test_non_advancing_cursor_aborts_determination():
     storage = DoubledStorage()
     storage.stuck_cursor = True
@@ -559,6 +570,9 @@ async def test_lapsed_dangling_object_reappears_before_delete():
     storage = DoubledStorage()
     ws = str(uuid.uuid4())
     record_id = await _add_record(ws, "ws/dangling.txt", status="ready", created_at=RECENT)
+    # A store with no object at all aborts the sweep before this point.
+    await storage.put("ws/other.txt", b"data", content_type="text/plain")
+    await _add_record(ws, "ws/other.txt", status="ready", created_at=RECENT)
     storage.head_succeed_from_call = {"ws/dangling.txt": 2}
 
     counts = await _sweep(storage)
