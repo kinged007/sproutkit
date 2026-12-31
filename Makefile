@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 SUDO := $(shell [ "$$(id -u)" -eq 0 ] 2>/dev/null && echo "" || echo sudo)
 
-.PHONY: help setup check-node dev api api-install api-migrate api-seed api-test api-lint web web-install web-build web-test web-typecheck web-test-e2e hooks-install db-check upgrade-check label-contract check-settings-env db-squash db-new db-new-project db-history infra-up infra-down nats-up nats-down nats-status nats-logs release-notes release-candidate upstream-pull
+.PHONY: help setup check-node dev api api-install api-migrate api-seed api-test api-lint web web-install web-build web-test web-typecheck web-test-e2e hooks-install db-check upgrade-check conventions-check label-contract check-settings-env db-squash db-new db-new-project db-history infra-up infra-down nats-up nats-down nats-status nats-logs release-notes release-candidate upstream-pull
 
 # USE_SQLITE=1 (env or `make <target> USE_SQLITE=1`): use the per-checkout
 # sqlite dev DB (apps/api/dev.db) instead of embedded postgres. Exported so it
@@ -24,7 +24,7 @@ WEB_NODE_MINOR := 18
 help:
 	@echo "SproutKit targets (development runs from the terminal — no docker needed):"
 	@echo "  make setup        one-time: install uv + Node.js if missing (fnm -> apt -> nvm)"
-	@echo "  make check-node   warn if Node is below the apps/web floor ($(WEB_NODE_MAJOR).$(WEB_NODE_MINOR))"
+	@echo "  make check-node   warn if Node is below the apps/web floor ($(WEB_NODE_MAJOR).$(WEB_NODE_MINOR)); NODE_STRICT=1 fails instead"
 	@echo "  make dev          install deps, migrate, seed, then run api (:$(API_PORT)) + web (:$(WEB_PORT))"
 	@echo "  make dev API_PORT=8010 WEB_PORT=5273   use other ports (e.g. when :8000/:5173 are taken)"
 	@echo "  make api-install  install backend deps + dev tooling (uv sync --extra dev)"
@@ -39,6 +39,7 @@ help:
 	@echo "  make db-check     migration hygiene: template + project heads, models match migrations"
 	@echo "  make upgrade-check  upgrade every tag in scripts/upgrade-tags.txt to this tree (needs git tags)"
 	@echo "  make check-settings-env  fail when a setting has no .env.example entry"
+	@echo "  make conventions-check  script-enforceable CONV-* rules (AUTH-03, EVT-02/05/06, DATA-03/04/06)"
 	@echo "  make label-contract  (fleet) fleet label contract: .agents/ labels match docs/FLEET.md"
 	@echo "  make release-notes BASE=main HEAD=dev  (fleet) release-note slices grouped by area (promotion PR body)"
 	@echo "  make release-candidate SHA=<sha>  run a promotion candidate locally (worktree + setup + checklist + dev)"
@@ -104,8 +105,10 @@ setup:
 		fi; \
 	fi
 
-# Warns (never fails) when the running Node is below the floor apps/web declares:
-# Node 22.18+ strips TS types natively, which `make web-test` relies on.
+# Warns when the running Node is below the floor apps/web declares: Node 22.18+
+# strips TS types natively, which `make web-test` relies on. Never fails by
+# default, because the API needs no Node. With NODE_STRICT=1 (the web targets
+# that cannot work without it) a missing or too-old Node stops with an error.
 check-node:
 	@if command -v node >/dev/null 2>&1; then \
 		NODE_VERSION=$$(node --version); NODE_VERSION=$${NODE_VERSION#v}; \
@@ -114,9 +117,16 @@ check-node:
 		case "$$NODE_MAJOR$$NODE_MINOR" in *[!0-9]*) exit 0;; esac; \
 		if [ "$$NODE_MAJOR" -lt $(WEB_NODE_MAJOR) ] || \
 		   { [ "$$NODE_MAJOR" -eq $(WEB_NODE_MAJOR) ] && [ "$$NODE_MINOR" -lt $(WEB_NODE_MINOR) ]; }; then \
+			if [ -n "$(NODE_STRICT)" ]; then \
+				echo "error: apps/web requires Node >= $(WEB_NODE_MAJOR).$(WEB_NODE_MINOR) (found $$NODE_VERSION); install it (e.g. 'fnm install $(WEB_NODE_MAJOR)') and retry" >&2; \
+				exit 1; \
+			fi; \
 			echo "    warning: apps/web requires Node >= $(WEB_NODE_MAJOR).$(WEB_NODE_MINOR) (found $$NODE_VERSION) — 'make web-test' needs its native TS type stripping"; \
 			echo "             the API has no Node requirement; only apps/web needs $(WEB_NODE_MAJOR).$(WEB_NODE_MINOR)"; \
 		fi; \
+	elif [ -n "$(NODE_STRICT)" ]; then \
+		echo "error: node not found; apps/web requires Node >= $(WEB_NODE_MAJOR).$(WEB_NODE_MINOR) — run 'make setup' or install it, then retry" >&2; \
+		exit 1; \
 	fi
 
 dev:
@@ -148,6 +158,9 @@ db-check:
 
 upgrade-check:
 	./scripts/upgrade-check.sh
+
+conventions-check:
+	./scripts/check-conventions.sh
 
 label-contract:
 	./scripts/check-label-contract.sh
@@ -200,9 +213,10 @@ api-test:
 	cd apps/api && uv run --extra dev pytest
 
 api-lint:
-	cd apps/api && uv run --extra dev ruff check . && uv run --extra dev ruff format --check .
+	cd apps/api && uv run --extra dev ruff check . ../../scripts/dev.py && uv run --extra dev ruff format --check . ../../scripts/dev.py
 
 web-install:
+	@$(MAKE) --no-print-directory check-node NODE_STRICT=1
 	cd apps/web && npm install
 
 web:
