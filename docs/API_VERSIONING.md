@@ -26,6 +26,11 @@ as `api_version`.
 
 ## Recorded corrections
 
+- `filter[field][op]=value` on a list route applies `op`. It answered
+  `422 "filter on unknown field"` before. `isnull` and `isnotnull` ignore the
+  value.
+- `GET /api/v1/notifications` with `acknowledged_ne=true` returns the unread
+  notifications, not the read ones.
 - `GET /api/v1/jobs/global/{id}/runs` returns `404 "job not found"` for an id
   matching no definition — not `200 []` with `X-Total-Count: 0`.
 - `GET /api/v1/jobs/{id}`, `PATCH /api/v1/jobs/{id}`,

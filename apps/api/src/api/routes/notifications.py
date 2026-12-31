@@ -52,7 +52,11 @@ def _apply_notification_spec(stmt, spec: QuerySpec) -> Select:
     rewritten = []
     for field, op, value in spec.filters:
         if field == "acknowledged":
-            is_read = str(value).strip().lower() in ("true", "1")
+            if op not in ("eq", "ne"):
+                raise InvalidQuery(
+                    f"unsupported filter operator: {op}", code="query_operator_unsupported"
+                )
+            is_read = (str(value).strip().lower() in ("true", "1")) != (op == "ne")
             rewritten.append(("acknowledged_at", "isnotnull" if is_read else "isnull", ""))
         else:
             rewritten.append((field, op, value))

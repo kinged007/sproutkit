@@ -417,6 +417,23 @@ async def test_notification_unacknowledge_and_filter(app_client):
     assert len(resp.json()) == 1
     assert resp.json()[0]["acknowledged"] is True
 
+    # the one notification is read: each operator spelling selects accordingly
+    for query, count in (
+        ("acknowledged_ne=true", 0),
+        ("filter[acknowledged][ne]=true", 0),
+        ("filter[acknowledged][eq]=true", 1),
+        ("filter[acknowledged_at][isnull]=1", 0),
+        (f"filter[type][in]={notes[0]['type']},other", 1),
+        (f"filter[type][nin]={notes[0]['type']}", 0),
+    ):
+        resp = await client.get(f"/api/v1/notifications?{query}", headers=headers)
+        assert resp.status_code == 200, (query, resp.text)
+        assert len(resp.json()) == count, query
+
+    resp = await client.get("/api/v1/notifications?filter[acknowledged][in]=true", headers=headers)
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "query_operator_unsupported"
+
 
 async def _wait_for_audit(action: str, workspace_id: str, deadline_seconds: float = 5.0) -> list:
     """Poll audit_log_entries — the in-process bus delivers asynchronously, so

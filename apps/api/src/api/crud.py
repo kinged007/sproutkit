@@ -165,12 +165,8 @@ def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
         if key == "q":
             continue  # cross-field search handled by the caller, not a column filter
         if key.startswith("filter[") and key.endswith("]"):
-            field_name = key[len("filter[") : -1]
-            if field_name.endswith("]"):
-                op, _, inner = field_name.rpartition("[")
-                spec.filters.append((inner, op, value))
-            else:
-                spec.filters.append((field_name, "eq", value))
+            field_name, sep, op = key[len("filter[") : -1].partition("][")
+            spec.filters.append((field_name, op if sep else "eq", value))
         elif key in (
             "offset",
             "limit",
