@@ -105,6 +105,13 @@ exit with `Read-only file system`, and a writable one is overwritten. Only
 
 ## Secrets
 
+Docker Compose replaces `$name` in unquoted and double-quoted values of
+`infra/docker/.env`, with only a "variable is not set" warning: `pa$word`
+becomes `pa`. Single-quote a value that contains `$`, for example
+`SMTP_PASSWORD='ab$cd'`. A `POSTGRES_PASSWORD` that the database was already
+created with keeps its old, shortened value there; change it with
+`ALTER ROLE sproutkit PASSWORD '...'` when you quote it.
+
 Outside `ENVIRONMENT=development` and `test`, the API does not start while
 `SECRET_KEY` is empty or still has the default value from this repository or
 its Helm chart: anyone could sign a valid access token with it. Set a random
