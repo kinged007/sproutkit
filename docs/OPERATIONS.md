@@ -263,9 +263,17 @@ encryption keys.
 
 With `STORAGE_DRIVER=local`, each API server sees only its own disk. If they do
 not share that directory, files uploaded to one are missing on the others, and
-`storage.cleanup` deletes their records. The Helm chart runs two API pods
-without a shared or persistent disk, so set `STORAGE_DRIVER=s3` and the
-`STORAGE_S3_*` settings there, through `existingSecret`.
+`storage.cleanup` deletes their records. The Helm chart runs two API pods, so
+it renders only with one of these values:
+
+- `storage.driver: s3`, with `storage.s3.*`. With `existingSecret`, put the
+  `STORAGE_S3_*` keys in that secret instead of `storage.s3`.
+- `storage.existingClaim`: a `ReadWriteMany` PersistentVolumeClaim, mounted in
+  every API pod. The chart does not create it.
+
+The chart sets `STORAGE_DRIVER` from `storage.driver`, so a `STORAGE_DRIVER` in
+`existingSecret` has no effect. With `api.replicas: 1` the chart also renders
+without either value, and uploaded files are lost when the pod is recreated.
 
 ## Release candidate click-through
 

@@ -45,6 +45,22 @@ api:
 web:
   port: 80
 
+# Where uploaded files are stored. With api.replicas above 1, set driver: s3 or
+# an existingClaim; otherwise the chart does not render (docs/OPERATIONS.md).
+storage:
+  # local or s3
+  driver: local
+  # local only: a ReadWriteMany PersistentVolumeClaim shared by all API pods.
+  existingClaim: ""
+  # Written to the chart's secret. With existingSecret, put the STORAGE_S3_*
+  # keys in that secret instead.
+  s3:
+    bucket: ""
+    endpoint: ""
+    region: ""
+    accessKeyId: ""
+    secretAccessKey: ""
+
 # Existing secrets — set via values or a pre-created secret `sproutkit-secrets`
 # with keys: SECRET_KEY, FERNET_KEYS, DATABASE_URL, NATS_URL, OAUTH_PROVIDERS
 # (required when oauthProviders are used)

@@ -1,3 +1,11 @@
+{{- $storage := .Values.storage }}
+{{- if not (has $storage.driver (list "local" "s3")) }}
+{{- fail "storage.driver must be local or s3" }}
+{{- end }}
+{{- $sharedDir := and (eq $storage.driver "local") $storage.existingClaim }}
+{{- if and (eq $storage.driver "local") (not $storage.existingClaim) (gt (int .Values.api.replicas) 1) }}
+{{- fail "with api.replicas above 1, set storage.driver=s3, or storage.existingClaim to a ReadWriteMany claim" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,6 +42,12 @@ spec:
               value: {{ .Values.corsOrigins | quote }}
             - name: FRONTEND_URL
               value: {{ .Values.frontendUrl | quote }}
+            - name: STORAGE_DRIVER
+              value: {{ $storage.driver | quote }}
+            {{- if $sharedDir }}
+            - name: STORAGE_DIR
+              value: /data/storage
+            {{- end }}
             {{- with .Values.api.forwardedAllowIps }}
             - name: FORWARDED_ALLOW_IPS
               value: {{ . | quote }}
@@ -49,6 +63,11 @@ spec:
           {{- end }}
           {{- with .Values.api.resources }}
           resources: {{ toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $sharedDir }}
+          volumeMounts:
+            - name: storage
+              mountPath: /data/storage
           {{- end }}
           readinessProbe:
             httpGet:
@@ -76,3 +95,9 @@ spec:
             - secretRef:
                 name: {{ include "sproutkit.fullname" . }}-secrets
           {{- end }}
+      {{- if $sharedDir }}
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: {{ $storage.existingClaim | quote }}
+      {{- end }}
