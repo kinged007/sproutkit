@@ -13,6 +13,10 @@ export default defineConfig(({ mode }) => {
   // reaches both import.meta.env and the %VITE_APP_NAME% placeholder in index.html.
   process.env.VITE_APP_NAME = env.VITE_APP_NAME || "SproutKit";
 
+  // `make web` does not go through scripts/dev.py, so fall back to the API's .env.
+  // An exported CORS_ORIGINS takes precedence.
+  const { CORS_ORIGINS } = loadEnv(mode, path.resolve(__dirname, "../api"), "CORS_ORIGINS");
+
   return {
     plugins: [react()],
     define: {
@@ -26,10 +30,10 @@ export default defineConfig(({ mode }) => {
     server: {
       host: true,
       port: Number(process.env.WEB_PORT) || 5173,
-      // Dev-only. Hosts come from CORS_ORIGINS (set by scripts/dev.py from
-      // apps/api/.env), so an origin the API accepts is also served here.
+      // Dev-only. Hosts come from CORS_ORIGINS, so an origin the API accepts is
+      // also served here.
       // No domain is hardcoded; loopback/IPs pass Vite's own check anyway.
-      allowedHosts: devHostsFromCorsOrigins(process.env.CORS_ORIGINS),
+      allowedHosts: devHostsFromCorsOrigins(CORS_ORIGINS),
       proxy: {
         "/api/": {
           target: `http://localhost:${process.env.API_PORT || 8000}`,

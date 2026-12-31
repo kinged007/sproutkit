@@ -13,12 +13,11 @@ test("concrete origins map to their host; loopback entries are kept", () => {
   assert.deepEqual(devHostsFromCorsOrigins("https://app.example.com:8443"), ["app.example.com"]);
 });
 
-test("comma lists, whitespace and blanks are tolerated; port wildcards are skipped", () => {
+test("comma lists, whitespace and blanks are tolerated", () => {
   assert.deepEqual(devHostsFromCorsOrigins(" http://localhost:5173, *.example.com ,"), [
     "localhost",
     ".example.com",
   ]);
-  assert.deepEqual(devHostsFromCorsOrigins("http://localhost:*"), []);
   assert.deepEqual(devHostsFromCorsOrigins(undefined), []);
   assert.deepEqual(devHostsFromCorsOrigins(""), []);
   assert.deepEqual(devHostsFromCorsOrigins("   "), []);
@@ -29,4 +28,18 @@ test("duplicates collapse in first-seen order", () => {
     "a.example",
     ".a.example",
   ]);
+});
+
+test("a wildcard port keeps the host, as the API accepts any port there", () => {
+  assert.deepEqual(
+    devHostsFromCorsOrigins("http://dev.example.com:*,*.example.org:*,https://a.example:8*"),
+    ["dev.example.com", ".example.org", "a.example"],
+  );
+});
+
+test("patterns Vite cannot express are skipped rather than widened", () => {
+  assert.deepEqual(
+    devHostsFromCorsOrigins("*,http://*,*:*,http://*:5173,app-*.example.com,http://dev.example.com*"),
+    [],
+  );
 });

@@ -12,7 +12,9 @@ export function devHostsFromCorsOrigins(raw: string | undefined): string[] {
   for (const part of raw.split(",")) {
     const entry = part.trim();
     if (!entry) continue;
-    const url = entry.includes("://") ? entry : `http://${entry}`;
+    // `new URL` rejects a wildcard port, which the API accepts; only the host matters here.
+    const origin = entry.replace(/:\d*\*[\d*]*$/, "");
+    const url = origin.includes("://") ? origin : `http://${origin}`;
     let host: string;
     try {
       host = new URL(url).hostname;
