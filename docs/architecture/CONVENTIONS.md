@@ -343,7 +343,7 @@ Source: `apps/api/src/settings.py`, `apps/api/.env.example`, `docs/FEATURE_FLAGS
 - **CONV-CFG-02** A new setting is a field in `apps/api/src/settings.py` and an entry in
   `apps/api/.env.example` with a comment. Secrets are not committed.
   Why: the template file is the list of what an operator can set.
-  Check: `./scripts/check-settings-env.sh` prints nothing and exits zero.
+  Check: `make conventions-check` fails on a `settings.py` field with no entry and on an entry with no setting.
 - **CONV-CFG-03** A feature flag is a workspace flag per `docs/FEATURE_FLAGS.md`: a snake_case
   key in `workspaces.flags`, default on, read as `(workspace.flags or {}).get(key) is False`.
   A new flag adds a row to the registry table and a line under "Where flags are enforced" in
@@ -391,4 +391,4 @@ them.
 | CONV-API-02, 03 | Pytest test over the app's routes: list routes set `X-Total-Count`; `DELETE` routes declare 204; create `POST` routes declare 201. | #1826 |
 | CONV-API-05 | Already enforced by `apps/api/tests/test_uuid_ids.py`; add a test that every `uuid.UUID`-typed path param is in `FRAMEWORK_VALIDATED_UUID_ROUTES`. | #1828 |
 | CONV-DATA-03, 04, 06 | **Implemented.** The `find` and `grep` commands above in `make conventions-check`. | #1822, #1828 |
-| CONV-CFG-02 | Implemented as `scripts/check-settings-env.sh` via `make check-settings-env` (always-on CI). | #1827 |
+| CONV-CFG-02 | **Implemented.** `make conventions-check` compares `settings.py` and `.env.example` in both directions. | #1827 |

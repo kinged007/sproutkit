@@ -99,7 +99,7 @@ and run the verification; observe it passing.
 - Template entries with leading whitespace before the comment marker still
   count as present.
 - A setting removed from the application while its template entry remains
-  causes no failure (the check is one-directional).
+  makes the verification report the entry as stale.
 
 ## Out of Scope
 
