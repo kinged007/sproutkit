@@ -68,7 +68,10 @@ pin a tag, so it is not a supported way to start.
 To work on SproutKit itself instead, clone this repository and see
 [Contributing](#contributing).
 
-## Quick start (development — all terminal, no docker)
+## Quick start (development — contributing to SproutKit)
+
+This is the path for working on SproutKit itself; see [Contributing](#contributing).
+A project started from a release runs the same commands. No docker is needed.
 
 The dev stack is self-contained: the API embeds PostgreSQL (via `pgserver`,
 real Postgres 16 binaries, data in `~/.local/share/sproutkit/pgdata`) and
