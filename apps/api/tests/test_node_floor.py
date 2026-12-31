@@ -1,7 +1,8 @@
 """`make check-node` must warn below the Node floor apps/web declares in engines.
 
 By default it never fails, because the API needs no Node. With NODE_STRICT=1 (used by
-`make web-install`, so by `make dev`) a missing or too-old Node stops with an error.
+`make setup` and `make web-install`, so by `make dev`) a missing or too-old Node stops with
+an error.
 """
 
 import json
@@ -111,6 +112,19 @@ def test_strict_fails_without_node(tmp_path):
     out = _check_node(tmp_path, None, "NODE_STRICT=1")
     assert out.returncode != 0
     assert "node not found" in out.stderr
+
+
+def test_setup_fails_below_floor(tmp_path):
+    """`make setup` exits non-zero on a too-old Node and names the required version."""
+    # A `uv` shim so setup cannot try to download uv.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    uv = bindir / "uv"
+    uv.write_text("#!/bin/sh\necho uv 0.0.0\n")
+    uv.chmod(0o755)
+    out = _check_node(tmp_path, "18.20.4", target="setup")
+    assert out.returncode != 0
+    assert "requires Node >= 22.18 (found 18.20.4)" in out.stderr
 
 
 def test_web_install_stops_before_npm_below_floor(tmp_path):
