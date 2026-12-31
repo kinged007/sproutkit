@@ -64,7 +64,6 @@ export function DashboardPage() {
   const onboardingOffForWorkspace = workspace?.onboarding_enabled === false;
   const { data: canInvite } = useCan({ resource: "invitations", action: "create" });
   const { data: canReadMembers } = useCan({ resource: "members", action: "list" });
-  const { data: canReadInbox } = useCan({ resource: "messages", action: "list" });
   const { data: canCreateKey } = useCan({ resource: "api-keys", action: "create" });
   const { data: canReadKeys } = useCan({ resource: "api-keys", action: "list" });
   // The key step needs both permissions: its progress is read from the key
@@ -176,21 +175,20 @@ export function DashboardPage() {
       <WorkspaceSearch />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {canReadMembers?.can !== false && (
-        <Card>
-          <CardHeader>
-            <h2 className={CARD_TITLE_CLASSES}>Members</h2>
-            <CardDescription>Manage workspace members and their roles</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Link to="/members">
-              <Button variant="outline">View Members</Button>
-            </Link>
-          </CardContent>
-        </Card>
+        {canReadMembers?.can === true && (
+          <Card>
+            <CardHeader>
+              <h2 className={CARD_TITLE_CLASSES}>Members</h2>
+              <CardDescription>Manage workspace members and their roles</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Link to="/members">
+                <Button variant="outline">View Members</Button>
+              </Link>
+            </CardContent>
+          </Card>
         )}
 
-        {canReadInbox?.can !== false && (
         <Card>
           <CardHeader>
             <h2 className={CARD_TITLE_CLASSES}>Inbox</h2>
@@ -202,7 +200,6 @@ export function DashboardPage() {
             </Link>
           </CardContent>
         </Card>
-        )}
       </div>
     </div>
   );
