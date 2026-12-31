@@ -92,9 +92,12 @@ error) retries with backoff after attempt N of 1m, 5m, 30m, 2h, 12h; the 6th
 attempt is the last and a failure there marks the delivery `exhausted`.
 Failed attempts record `response_status` / `error` on the delivery row.
 If the API stops during an attempt, the delivery is sent again about five
-minutes later, so the receiver can see it twice.
+minutes later, so the receiver can see it twice. An attempt is counted when it
+starts, so an interrupted one, or one whose result cannot be saved, uses one of
+the six.
 `POST …/deliveries/{id}/redeliver` resets a failed/exhausted delivery to
-`pending` (with a best-effort immediate attempt).
+`pending` (with a best-effort immediate attempt). An exhausted delivery gets one
+more attempt.
 
 `POST …/subscriptions/{id}/rotate-secret` returns a replacement secret;
 deliveries already in flight keep the old signature, new attempts use the new

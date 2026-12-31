@@ -290,6 +290,8 @@ class WebhookService:
         delivery = await self.get_delivery(workspace_id, delivery_id)
         delivery.status = WebhookDeliveryStatus.PENDING
         delivery.next_retry_at = now_utc()
+        # A delivery that used every attempt gets one more.
+        delivery.attempt_count = min(delivery.attempt_count, MAX_ATTEMPTS - 1)
         delivery.error = None
         delivery.response_status = None
         await self._session.commit()
@@ -484,7 +486,8 @@ async def dispatch_due(
     update on (id, status, next_retry_at) so exactly one replica attempts a
     delivery; the attempt outcome (success / retry / exhausted) is written in
     the same session before moving on. The claim is a lease, not a removal from
-    the queue, so a delivery whose sender died is attempted again.
+    the queue, so a delivery whose sender died is attempted again. The claim also
+    counts the attempt, so one whose outcome is never saved still runs out.
     """
     busy = set() if busy is None else busy
     now = now_utc()
@@ -510,7 +513,10 @@ async def dispatch_due(
                 WebhookDelivery.status == WebhookDeliveryStatus.PENDING,
                 WebhookDelivery.next_retry_at == claimed_at,
             )
-            .values(next_retry_at=now_utc() + timedelta(seconds=CLAIM_LEASE_SECONDS))
+            .values(
+                next_retry_at=now_utc() + timedelta(seconds=CLAIM_LEASE_SECONDS),
+                attempt_count=WebhookDelivery.attempt_count + 1,
+            )
         )
         if result.rowcount != 1:
             # Nothing to undo, and a rollback would expire the rows still to send.
@@ -520,9 +526,17 @@ async def dispatch_due(
         await session.refresh(delivery)
 
         sub = await session.get(WebhookSubscription, delivery.subscription_id)
+        give_up = None
         if sub is None or not sub.active:
+            give_up = "subscription deleted or deactivated"
+        elif delivery.attempt_count > MAX_ATTEMPTS:
+            give_up = "the outcome of the last attempt was not recorded"
+        if give_up:
+            logger.warning("webhook delivery %s given up: %s", delivery.id, give_up)
+            # Nothing is sent, so take back the attempt the claim counted.
+            delivery.attempt_count -= 1
             delivery.status = WebhookDeliveryStatus.EXHAUSTED
-            delivery.error = "subscription deleted or deactivated"
+            delivery.error = give_up
             delivery.next_retry_at = None
             await session.commit()
             continue
@@ -531,7 +545,6 @@ async def dispatch_due(
         # Hand the connection back while waiting for the receiver.
         await session.commit()
         ok, response_status, error = await deliver_once(delivery, sub.url, secret, client=client)
-        delivery.attempt_count += 1
         delivery.last_attempt_at = now_utc()
         delivery.response_status = response_status
         if ok:
