@@ -96,6 +96,13 @@ the shipped ranges do not contain it, so narrowing leaves the LB untrusted and
 the bug in place. The one conf is baked into the web image (Dockerfile.web), so
 every deployment running that image shares this edit.
 
+To replace the whole configuration without rebuilding the image, mount your
+file over `/etc/nginx/templates/default.conf.template`, not over
+`/etc/nginx/conf.d/default.conf`. The container generates `default.conf` from
+the template at each start: a read-only file mounted there makes the container
+exit with `Read-only file system`, and a writable one is overwritten. Only
+`${API_UPSTREAM}` is substituted in the template.
+
 ## Secrets
 
 Outside `ENVIRONMENT=development` and `test`, the API does not start while
