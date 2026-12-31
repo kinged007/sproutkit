@@ -271,9 +271,34 @@ it renders only with one of these values:
 - `storage.existingClaim`: a `ReadWriteMany` PersistentVolumeClaim, mounted in
   every API pod. The chart does not create it.
 
-The chart sets `STORAGE_DRIVER` from `storage.driver`, so a `STORAGE_DRIVER` in
-`existingSecret` has no effect. With `api.replicas: 1` the chart also renders
-without either value, and uploaded files are lost when the pod is recreated.
+A `storage.driver` value overrides `STORAGE_DRIVER` in `existingSecret`. The
+chart cannot read that secret, so set `storage.driver: s3` also when the secret
+already selects S3. With `api.replicas: 1` the chart also renders without either
+value; on local storage, uploaded files are then lost when the pod is recreated.
+
+#### Upgrading an installation that stores uploads in its pods
+
+`helm upgrade` replaces the pods and their files, so copy the files out of every
+API pod first. Disable the `storage.cleanup` job, and keep users from uploading
+until you are done:
+
+```bash
+for pod in $(kubectl get pods -o name \
+  -l app.kubernetes.io/name=sproutkit,app.kubernetes.io/component=api); do
+  kubectl cp "${pod#pod/}:/root/.local/share/sproutkit/storage" "./storage-backup/${pod#pod/}"
+done
+```
+
+Then copy each pod's directory to the new storage:
+
+- S3: upload the contents of `objects/`, whose paths are the object keys, for
+  example `aws s3 cp --recursive storage-backup/<pod>/objects/ s3://<bucket>/`.
+  Add `<STORAGE_PREFIX>/` to the target if you use a prefix that is not already
+  part of those paths.
+- Shared claim: after the upgrade,
+  `kubectl cp storage-backup/<pod>/. <new-api-pod>:/data/storage`.
+
+Check that downloads work, then enable the job again.
 
 ## Release candidate click-through
 

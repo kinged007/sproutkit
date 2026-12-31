@@ -1,10 +1,12 @@
-{{- $storage := .Values.storage }}
-{{- if not (has $storage.driver (list "local" "s3")) }}
+{{- /* `helm upgrade --reuse-values` leaves .Values.storage unset. */}}
+{{- $storage := .Values.storage | default dict }}
+{{- $driver := $storage.driver | default "" }}
+{{- if not (has $driver (list "" "local" "s3")) }}
 {{- fail "storage.driver must be local or s3" }}
 {{- end }}
-{{- $sharedDir := and (eq $storage.driver "local") $storage.existingClaim }}
-{{- if and (eq $storage.driver "local") (not $storage.existingClaim) (gt (int .Values.api.replicas) 1) }}
-{{- fail "with api.replicas above 1, set storage.driver=s3, or storage.existingClaim to a ReadWriteMany claim" }}
+{{- $sharedDir := and (ne $driver "s3") $storage.existingClaim }}
+{{- if and (ne $driver "s3") (not $sharedDir) (gt (int .Values.api.replicas) 1) }}
+{{- fail "with api.replicas above 1, set storage.driver=s3, or storage.existingClaim to a ReadWriteMany claim. The chart cannot read existingSecret, so set storage.driver=s3 also when STORAGE_DRIVER is there" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -42,8 +44,10 @@ spec:
               value: {{ .Values.corsOrigins | quote }}
             - name: FRONTEND_URL
               value: {{ .Values.frontendUrl | quote }}
+            {{- with $driver }}
             - name: STORAGE_DRIVER
-              value: {{ $storage.driver | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             {{- if $sharedDir }}
             - name: STORAGE_DIR
               value: /data/storage
