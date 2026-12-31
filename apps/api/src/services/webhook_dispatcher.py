@@ -1,4 +1,4 @@
-"""Webhook dispatch loop: retries due deliveries with backoff.
+"""Webhook dispatch loop: sends queued deliveries and retries with backoff.
 
 Same shape as the job scheduler (`src.jobs.scheduler`): a per-process
 asyncio loop ticks every few seconds and asks `dispatch_due` to CAS-claim
@@ -66,11 +66,15 @@ class WebhookDispatcher:
         # Resolve the secret store lazily: at lifespan time the app container
         # exists, so deliveries sign with the same store the API writes to.
         store = self._store()
+        attempted = 0
         while True:
-            await asyncio.sleep(self._tick_seconds)
+            # A pass that sent something is followed by the next one at once.
+            if not attempted:
+                await asyncio.sleep(self._tick_seconds)
+            attempted = 0
             try:
                 async with SessionFactory() as session:
-                    await dispatch_due(session, store, busy=self._busy)
+                    attempted = await dispatch_due(session, store, busy=self._busy)
             except Exception:
                 logger.exception("webhook dispatcher tick failed")
 

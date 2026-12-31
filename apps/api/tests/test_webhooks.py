@@ -17,6 +17,7 @@ from src.core.dates import now_utc
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.models.webhook import WebhookDelivery, WebhookDeliveryStatus
+from src.services.webhook_dispatcher import WebhookDispatcher
 from src.services.webhooks import (
     MAX_ATTEMPTS,
     WebhookService,
@@ -250,6 +251,58 @@ async def test_transfer_produces_two_paired_role_changed_deliveries(app_client):
     correlation_id = next(iter(correlation_ids))
     assert correlation_id
     assert all(d["payload"]["correlation_id"] == correlation_id for d in deliveries)
+
+
+async def test_event_handler_does_not_wait_for_receivers(app, monkeypatch):
+    release = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        await release.wait()
+        return True, 200, None
+
+    monkeypatch.setattr("src.services.webhooks.deliver_once", hang)
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    session, service = await _service(app)
+    try:
+        for workspace_id in (first, second):
+            await service.create_subscription(
+                workspace_id, url="https://example.com/hook", events=["member.joined"]
+            )
+        for workspace_id in (first, second):
+            await app.state.container.bus.publish(
+                Subjects.WORKSPACE_MEMBER_JOINED,
+                {"workspace_id": workspace_id, "user_id": str(uuid.uuid4())},
+            )
+        for _ in range(250):
+            if await _deliveries(session, second):
+                break
+            await asyncio.sleep(0.02)
+        assert len(await _deliveries(session, second)) == 1
+    finally:
+        release.set()
+        await session.close()
+
+
+async def test_dispatcher_loop_drains_a_backlog_without_waiting(monkeypatch):
+    passes = 0
+    drained = asyncio.Event()
+
+    async def dispatch(*args, **kwargs):
+        nonlocal passes
+        passes += 1
+        if passes < 3:
+            return 1
+        drained.set()
+        return 0
+
+    monkeypatch.setattr("src.services.webhook_dispatcher.dispatch_due", dispatch)
+    loop = asyncio.create_task(WebhookDispatcher(tick_seconds=2, secret_store=object())._loop())
+    try:
+        # One tick before the first pass, none before the two that follow it.
+        await asyncio.wait_for(drained.wait(), timeout=3.5)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
 
 
 async def test_dispatch_success_with_mock_transport(app):

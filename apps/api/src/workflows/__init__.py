@@ -516,14 +516,13 @@ def build_workflows(
 
         Called at the top of every durable domain handler with a registered
         webhook event (one subscription per subject exists, so the fan-out
-        chains off the existing handlers instead of adding its own). Failures
-        stay pending for the dispatcher retry tick.
+        chains off the existing handlers instead of adding its own). Sending is
+        left to the dispatcher loops: a receiver must not delay this handler.
         """
-        from src.secrets.factory import build_secret_store
-        from src.services.webhooks import dispatch_due, fan_out_event
+        from src.services.webhooks import fan_out_event
 
         async with SessionFactory() as session:
-            count = await fan_out_event(
+            await fan_out_event(
                 session,
                 subject=metadata.subject,
                 payload=payload,
@@ -531,15 +530,6 @@ def build_workflows(
                 correlation_id=metadata.correlation_id,
                 occurred_at=metadata.occurred_at,
             )
-        if not count:
-            return
-        # Best-effort immediate dispatch so the first attempt does not wait
-        # for the dispatcher tick; failures stay pending for retry.
-        try:
-            async with SessionFactory() as session:
-                await dispatch_due(session, build_secret_store())
-        except Exception:
-            logger.exception("webhook immediate dispatch failed")
 
     def _with_webhooks(handler):
         """Chain webhook fan-out off an existing durable handler.

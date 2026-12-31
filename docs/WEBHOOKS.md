@@ -81,6 +81,9 @@ header and your server clock when enforcing freshness.
 
 ## Retries
 
+The first attempt is made by the next dispatcher pass, normally within 15
+seconds of the event.
+
 Any 2xx is success. Anything else (non-2xx, timeout after 10s, connection
 error) retries with backoff after attempt N of 1m, 5m, 30m, 2h, 12h; the 6th
 attempt is the last and a failure there marks the delivery `exhausted`.
