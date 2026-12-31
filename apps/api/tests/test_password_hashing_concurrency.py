@@ -65,7 +65,7 @@ async def test_right_password_over_budget_looks_like_a_wrong_one(app_client, mon
     def verify_right_one_last(password: str, password_hash: str) -> bool:
         if password == PASSWORD:
             entered.set()
-            release.wait(5)
+            assert release.wait(60), "the right password was never released"
         return verify(password, password_hash)
 
     monkeypatch.setattr(PasswordHasher, "verify", staticmethod(verify_right_one_last))
