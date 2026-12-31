@@ -343,7 +343,7 @@ Source: `apps/api/src/settings.py`, `apps/api/.env.example`, `docs/FEATURE_FLAGS
 - **CONV-CFG-02** A new setting is a field in `apps/api/src/settings.py` and an entry in
   `apps/api/.env.example` with a comment. Secrets are not committed.
   Why: the template file is the list of what an operator can set.
-  Check: `grep -oE '^    [a-z_0-9]+ *:' apps/api/src/settings.py | tr -d ' :' | tr a-z A-Z | while read v; do grep -qE "^#? *$v=" apps/api/.env.example || echo "missing $v"; done` prints only the names listed under CONV-CFG-02 in Known deviations.
+  Check: `make conventions-check` fails on a `settings.py` field with no entry and on an entry with no setting.
 - **CONV-CFG-03** A feature flag is a workspace flag per `docs/FEATURE_FLAGS.md`: a snake_case
   key in `workspaces.flags`, default on, read as `(workspace.flags or {}).get(key) is False`.
   A new flag adds a row to the registry table and a line under "Where flags are enforced" in
@@ -362,13 +362,12 @@ adding a new one needs a DECISIONS entry.
 | Rule | Deviation |
 |---|---|
 | CONV-EVT-01 | The scheduled daily digest job calls `NotificationService.send_daily_digests` directly with the job session, publishes no `notifications.requested` request and creates no notification row (D-13). |
-| CONV-EVT-02 | `apps/api/src/services/conversations.py:815` builds the subject as `Subjects.CONVERSATIONS + ".renamed"` behind a `hasattr` fallback. The constant exists, so the fallback is dead code. |
-| CONV-API-02 | `apps/api/src/api/routes/conversations.py` builds its list queries without `apply_query`. `GET /members/support-users` in `apps/api/src/api/routes/members.py` returns the whole designated set in a fixed server order without `parse_query`/`apply_query` (D-10). `GET /auth/oauth/identities` in `apps/api/src/api/routes/oauth.py` returns the caller's whole linked set in a fixed server order without `parse_query`/`apply_query` (D-11). `GET /notifications/types` in `apps/api/src/api/routes/notifications.py` returns the whole type registry in fixed registration order without `parse_query`/`apply_query` (D-12). |
+| CONV-EVT-02 | `apps/api/src/services/conversations.py:803` builds the subject as `Subjects.CONVERSATIONS + ".renamed"` behind a `hasattr` fallback. The constant exists, so the fallback is dead code. |
+| CONV-API-02 | `GET /members/support-users` in `apps/api/src/api/routes/members.py` returns the whole designated set in a fixed server order without `parse_query`/`apply_query` (D-10). `GET /auth/oauth/identities` in `apps/api/src/api/routes/oauth.py` returns the caller's whole linked set in a fixed server order without `parse_query`/`apply_query` (D-11). `GET /notifications/types` in `apps/api/src/api/routes/notifications.py` returns the whole type registry in fixed registration order without `parse_query`/`apply_query` (D-12). |
 | CONV-API-04 | `apps/api/src/services/profile_helpers.py`, `profiles.py` and `search_export.py` raise `ApiError` (an HTTP error) from the service layer instead of a `CodedError`. |
 | CONV-AUTH-03 | `apps/api/src/api/routes/jobs.py` (lines 242 and 291) checks `api_key.permissions` inside the route for the `/jobs/{id}` and run routes. |
 | CONV-DATA-05 | `apps/api/src/api/routes/admin.py` (two routes) and `notifications.py` call `db.commit()`. |
 | CONV-DATA-06 | `apps/api/src/db/embedded.py:25` reads `EMBEDDED_DB_DIR` and `apps/api/src/extensions.py:30` tests whether `EXTENSION_MODULES` is set, both through `os.environ`. |
-| CONV-CFG-02 | `AUTH_IP_MAIL_MAX_ATTEMPTS` and `AUTH_IP_MAIL_WINDOW_SECONDS` are settings with no `.env.example` entry. |
 | CONV-FE-01, 02, 03 | `pages/settings/workspace/sections/RolesSection.tsx` creates roles in a dialog with `useCreate`. `MembersPage.tsx` uses `ListView` but invites from an inline form with `useCreate`. `WorkspaceCreatePage.tsx` uses `PageHeader` and `useCreate` instead of `CreateView` and `useForm`. `ReceivedInvitationsPage.tsx` complies. |
 | CONV-FE-04 | `useNavigate` is used in `AuthConfig.tsx`, `AppLayout.tsx`, `NotificationCenter.tsx`, `NotFoundPage.tsx`, `LoginPage.tsx`, `InvitationAcceptPage.tsx`, `WorkspaceCreatePage.tsx` and `settings/workspace/sections/GeneralSection.tsx`. |
 | CONV-FE-05 | `ForgotPasswordPage.tsx`, `ResetPasswordPage.tsx` and `VerifyEmailPage.tsx` call `fetch` directly; they run before a session exists. |
@@ -392,4 +391,4 @@ them.
 | CONV-API-02, 03 | Pytest test over the app's routes: list routes set `X-Total-Count`; `DELETE` routes declare 204; create `POST` routes declare 201. | #1826 |
 | CONV-API-05 | Already enforced by `apps/api/tests/test_uuid_ids.py`; add a test that every `uuid.UUID`-typed path param is in `FRAMEWORK_VALIDATED_UUID_ROUTES`. | #1828 |
 | CONV-DATA-03, 04, 06 | **Implemented.** The `find` and `grep` commands above in `make conventions-check`. | #1822, #1828 |
-| CONV-CFG-02 | Script from the Check above, failing on any name not in `.env.example`; fix the two known names first. | #1827 |
+| CONV-CFG-02 | **Implemented.** `make conventions-check` compares `settings.py` and `.env.example` in both directions. | #1827 |
