@@ -70,3 +70,6 @@ crash.log
 /.codesight/
 /plans/
 apps/api/pyproject.toml.bak.keep
+
+# Upload copy from docs/OPERATIONS.md
+storage-backup/

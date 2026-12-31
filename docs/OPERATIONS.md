@@ -196,6 +196,44 @@ Counters are process-level and reset on restart (Prometheus treats this as a
 counter reset). Multi-replica deployments should scrape every replica or
 federate behind a gateway.
 
+## Uploads in the compose stack
+
+`docker-compose.prod.yml` stores uploads in the `sproutkit_storage` volume, at
+`/data/storage`. A stack created before that volume existed keeps them inside
+the `api` container, where recreating the container discards them. Copy them
+over before the new API starts. From the repository root, with the new code
+checked out and the old `api` container still in place:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc build &&
+  mkdir storage-backup &&
+  dc stop api &&
+  dc cp api:/root/.local/share/sproutkit/storage/. ./storage-backup &&
+  dc cp api:/root/.local/share/sproutkit/storage - | tar -t | awk '!/\/$/ {n++} END {print n+0}' &&
+  find storage-backup -type f | wc -l
+```
+
+The last two commands print the number of files in the container and in the
+copy. Continue only if both are printed and equal:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc up --no-start api &&
+  dc cp ./storage-backup/. api:/data/storage &&
+  dc up -d
+```
+
+If the copy in the first block reports `Could not find the file`, no file was ever
+uploaded: run `dc up -d`. After any other failure, or if the numbers
+differ, do not run `dc up`, which recreates the container; fix the cause, rename
+`storage-backup` and run the first block again. Do not delete an existing
+`storage-backup`: after the second block has started, it can be the only copy. If the second block fails, keep
+`storage-backup` and run that block again. Do not run `docker compose down`
+first: it removes the old container and the files with it. The copy also works
+if you had mounted your own volume at the old path. Delete `storage-backup`
+after you have checked that downloads work.
+
 ## Retention
 
 Settings (env vars, days; `0` disables that cutoff):
@@ -236,7 +274,12 @@ only when it is strictly older than `STORAGE_ABANDONED_UPLOAD_RETENTION_HOURS`,
 and 0 disables that category), ready records whose object is definitively
 absent (dangling), and objects with no file record (orphans), in that order.
 Determination completes before any deletion, so a listing or database failure
-aborts the run with nothing deleted; a per-item failure skips only that item
+aborts the run with nothing deleted. So does a store that holds no object at
+all while ready records exist, which is what an unmounted or wrong directory
+looks like. This does not protect the old records once a new file has been
+uploaded. If the files really are gone, upload any file and the next run removes
+their records. A per-item
+failure skips only that item
 and fails the run. Every run logs removed and skipped counts per category at
 INFO level; individual keys are not logged. No live file can be removed in
 the normal scheduler path: each deletion re-checks its precondition against
