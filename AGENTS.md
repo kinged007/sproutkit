@@ -1,26 +1,29 @@
 # sproutkit — Project Context
 
-**Stack:** fastapi | sqlalchemy | typescript
-**Monorepo:** api, sproutkit-web
+**Stack:** FastAPI + SQLAlchemy in `apps/api`; Refine + Vite + TypeScript in `apps/web`.
 
-26 routes | 10 models | 17 env vars | 247 import links
+**Where to look:** `docs/ARCHITECTURE.md` (models, events, request flow),
+`docs/architecture/CONVENTIONS.md` (the `CONV-*` rules), `CONTRIBUTING.md`.
 
-**API areas:** , /effective-permissions, /{api_key_id}, /register, /login, /refresh, /logout, /me, /{invitation_id}, /accept
+**Size:** route, model and file counts are not kept here, because a copied count drifts.
+Measure them when you need them, e.g.
+`git grep -cE "@router\.(get|post|put|patch|delete)\(" -- apps/api/src` and
+`git grep -c "__tablename__" -- apps/api/src`.
 
-**High-impact files** (change carefully):
-- apps/api/src/db/session.py (imported by 17 files)
-- apps/api/src/models/workspace.py (imported by 13 files)
-- apps/web/src/types.ts (imported by 12 files)
-- apps/api/src/settings.py (imported by 9 files)
-- apps/api/src/services/workspaces.py (imported by 9 files)
+**Widely imported (change carefully):** `apps/api/src/settings.py`,
+`apps/api/src/db/session.py`, `apps/api/src/models/workspace.py`,
+`apps/api/src/services/workspaces.py`, `apps/web/src/types.ts`.
 
-**Required env vars:** DATABASE_URL
+**Env:** no variable is required to start. With `DATABASE_URL` unset the API runs on
+embedded Postgres (README).
 
 ## Process
 
-Fleet labels: `docs/FLEET.md` is the single source for every `agent:*` label — read it before adding, removing, or renaming one.
+Fleet: `docs/FLEET.md` applies only to the jigz fleet — the setup that delegates work through GitHub labels (`agent:*`). It is the single source for those labels and for the fleet workflows; read it before adding, removing, or renaming an `agent:*` label. If no jigz fleet is configured for this repository, ignore `docs/FLEET.md` and the fleet-labelled enforcement below entirely.
 
-Template admission rules: `docs/product/ADMISSION.md`. Optional fleet workflows: `docs/FLEET.md`.
+Template admission rules: `docs/product/ADMISSION.md`.
+
+Public contributors (people and agents) follow `CONTRIBUTING.md`: PRs target `dev`, the maintainer merges. Fleet labels and loops are the maintainer's personal automation and are not part of contributing — contributors ignore them.
 
 Build only work that belongs to a started milestone (`docs/product/ADMISSION.md` Gate 0),
 security fixes, and fixes that restore documented behaviour. Assess anything else and leave
@@ -28,13 +31,14 @@ it deferred — do not implement it.
 
 ## Enforced rules
 
-"Fleet" rows run only when the repository variable `FLEET_WORKFLOWS` is `true` (`docs/FLEET.md`, Opt in).
+"Fleet" rows (jigz only — ignore them without a jigz configuration) run only when the repository variable `FLEET_WORKFLOWS` is `true` (`docs/FLEET.md`, Opt in).
 
 | Rule | Check | Active |
 |---|---|---|
 | API lint and format (`ruff check`, `ruff format --check`) | `api-lint` | always |
 | API tests pass | `api-test` | always |
 | One template head and one project head; models match migrations; check-constraint names | `db-check` | always |
+| Script-enforceable `CONV-*` rules (CONV-AUTH-03, EVT-02, EVT-05, EVT-06, DATA-03, DATA-04, DATA-06) | `conventions-check` | always |
 | Web type check and build | `web-build` | always |
 | Web unit tests run and pass | `web-test` | always |
 | Web end-to-end tests pass | `web-e2e`, `e2e` | always |
