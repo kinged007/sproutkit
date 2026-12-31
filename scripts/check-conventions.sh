@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks for the script-enforceable rules in docs/architecture/CONVENTIONS.md
 # ("CI check candidates"): CONV-EVT-02, 05, 06 and CONV-DATA-04, 06 (#1822),
-# CONV-AUTH-03 and CONV-DATA-03 (#1828). Run in CI by the `conventions-check`
-# job in .github/workflows/ci.yml.
+# CONV-AUTH-03 and CONV-DATA-03 (#1828), CONV-CFG-02 (#1827).
+# Run in CI by the `conventions-check` job in .github/workflows/ci.yml.
 #
 # Usage:
 #   scripts/check-conventions.sh        # from repo root, or `make conventions-check`
@@ -100,6 +100,22 @@ echo "==> CONV-DATA-06: settings are read through settings.py, not os.environ"
 OUT="$(nomatch_ok grep -rnE "os\.environ|os\.getenv" apps/api/src \
   | nomatch_ok grep -v -e "^apps/api/src/db/embedded.py:25:" -e "^apps/api/src/extensions.py:30:")"
 report CONV-DATA-06 "environment read outside apps/api/src/settings.py" "$OUT"
+
+echo "==> CONV-CFG-02: settings and .env.example entries agree"
+# A commented-out entry counts, so a secret can be listed without a value.
+field_names() {
+  sed -nE 's/^    ([a-z_0-9]+) *:.*/\1/p' "$@" | tr a-z A-Z
+}
+ENTRIES="$(sed -nE 's/^#? *([A-Z_0-9]+)=.*/\1/p' apps/api/.env.example)"
+OUT="$(field_names apps/api/src/settings.py |
+  nomatch_ok grep -vxF -f <(echo "$ENTRIES") | sed 's/^/missing /')"
+report CONV-CFG-02 "setting with no apps/api/.env.example entry" "$OUT"
+# The reverse direction also accepts the project settings, and EMBEDDED_DB_DIR,
+# which db/embedded.py reads from the environment.
+OUT="$(echo "$ENTRIES" |
+  nomatch_ok grep -vxF -f <(find apps/api/src -name settings.py | while read -r f; do field_names "$f"; done; echo EMBEDDED_DB_DIR) |
+  sed 's/^/stale /')"
+report CONV-CFG-02 "apps/api/.env.example entry with no setting" "$OUT"
 
 if [ "$fail" -ne 0 ]; then
   exit 1
