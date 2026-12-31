@@ -643,7 +643,8 @@ class StoredFileService:
         """Remove expired pending uploads, dangling ready records, and orphan
         objects (#1851). Determination for all three categories completes
         before any deletion; every deletion re-validates its precondition
-        against fresh state. A determination failure raises
+        against fresh state. A determination failure, or an empty store while
+        ready records exist (an unmounted or moved directory), raises
         SweepDeterminationError with zero deletions; a per-item failure
         skips only that item."""
         counts = StoredFileSweepCounts()
@@ -693,8 +694,10 @@ class StoredFileService:
 
             orphan_keys: list[str] = []
             cursor: str | None = None
+            listed = False
             while True:
                 page = await self._storage.list(page_size=SWEEP_LIST_PAGE_SIZE, cursor=cursor)
+                listed = listed or bool(page.items)
                 for obj in page.items:
                     if not await has_record(obj.key):
                         orphan_keys.append(obj.key)
@@ -706,6 +709,13 @@ class StoredFileService:
                 cursor = next_cursor
         except Exception as exc:
             raise SweepDeterminationError("storage cleanup determination failed", counts) from exc
+
+        if dangling_ids and not listed:
+            raise SweepDeterminationError(
+                f"storage is empty but {len(dangling_ids)} file record(s) expect an object; "
+                "nothing was deleted, check the storage settings",
+                counts,
+            )
 
         if cutoff is not None:
             for file_id, _key in expired:

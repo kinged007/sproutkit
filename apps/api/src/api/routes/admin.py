@@ -18,7 +18,13 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.crud import CREATED_DESC, InvalidQuery, apply_query, parse_query
+from src.api.crud import (
+    CREATED_DESC,
+    InvalidQuery,
+    apply_query,
+    parse_query,
+    require_operator,
+)
 from src.api.deps import get_container, require_superuser, uuid_or_404
 from src.api.errors import ApiError, api_error
 from src.core.dates import iso_or_none
@@ -68,7 +74,11 @@ async def list_users(
         spec = parse_query(request)
         # "search" is a custom param, not a model filter. It arrives either as
         # ?search= or ?filter[search]= (legacy style); both parse as filters.
-        searches = [v for k, _, v in spec.filters if k == "search"]
+        searches = []
+        for k, op, v in spec.filters:
+            if k == "search":
+                require_operator(op, "eq", "contains")
+                searches.append(v)
         if not searches and (plain := request.query_params.get("search")):
             searches = [plain]
         spec.filters = [f for f in spec.filters if f[0] != "search"]

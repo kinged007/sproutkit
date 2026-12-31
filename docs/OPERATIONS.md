@@ -96,7 +96,21 @@ the shipped ranges do not contain it, so narrowing leaves the LB untrusted and
 the bug in place. The one conf is baked into the web image (Dockerfile.web), so
 every deployment running that image shares this edit.
 
+To replace the whole configuration without rebuilding the image, mount your
+file over `/etc/nginx/templates/default.conf.template`, not over
+`/etc/nginx/conf.d/default.conf`. The container generates `default.conf` from
+the template at each start: a read-only file mounted there makes the container
+exit with `Read-only file system`, and a writable one is overwritten. Only
+`${API_UPSTREAM}` is substituted in the template.
+
 ## Secrets
+
+Docker Compose replaces `$name` in unquoted and double-quoted values of
+`infra/docker/.env`, with only a "variable is not set" warning: `pa$word`
+becomes `pa`. Single-quote a value that contains `$`, for example
+`SMTP_PASSWORD='ab$cd'`. A `POSTGRES_PASSWORD` that the database was already
+created with keeps its old, shortened value there; change it with
+`ALTER ROLE sproutkit PASSWORD '...'` when you quote it.
 
 Outside `ENVIRONMENT=development` and `test`, the API does not start while
 `SECRET_KEY` is empty or still has the default value from this repository or
@@ -182,6 +196,44 @@ Counters are process-level and reset on restart (Prometheus treats this as a
 counter reset). Multi-replica deployments should scrape every replica or
 federate behind a gateway.
 
+## Uploads in the compose stack
+
+`docker-compose.prod.yml` stores uploads in the `sproutkit_storage` volume, at
+`/data/storage`. A stack created before that volume existed keeps them inside
+the `api` container, where recreating the container discards them. Copy them
+over before the new API starts. From the repository root, with the new code
+checked out and the old `api` container still in place:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc build &&
+  mkdir storage-backup &&
+  dc stop api &&
+  dc cp api:/root/.local/share/sproutkit/storage/. ./storage-backup &&
+  dc cp api:/root/.local/share/sproutkit/storage - | tar -t | awk '!/\/$/ {n++} END {print n+0}' &&
+  find storage-backup -type f | wc -l
+```
+
+The last two commands print the number of files in the container and in the
+copy. Continue only if both are printed and equal:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc up --no-start api &&
+  dc cp ./storage-backup/. api:/data/storage &&
+  dc up -d
+```
+
+If the copy in the first block reports `Could not find the file`, no file was ever
+uploaded: run `dc up -d`. After any other failure, or if the numbers
+differ, do not run `dc up`, which recreates the container; fix the cause, rename
+`storage-backup` and run the first block again. Do not delete an existing
+`storage-backup`: after the second block has started, it can be the only copy. If the second block fails, keep
+`storage-backup` and run that block again. Do not run `docker compose down`
+first: it removes the old container and the files with it. The copy also works
+if you had mounted your own volume at the old path. Delete `storage-backup`
+after you have checked that downloads work.
+
 ## Retention
 
 Settings (env vars, days; `0` disables that cutoff):
@@ -222,11 +274,49 @@ only when it is strictly older than `STORAGE_ABANDONED_UPLOAD_RETENTION_HOURS`,
 and 0 disables that category), ready records whose object is definitively
 absent (dangling), and objects with no file record (orphans), in that order.
 Determination completes before any deletion, so a listing or database failure
-aborts the run with nothing deleted; a per-item failure skips only that item
+aborts the run with nothing deleted. So does a store that holds no object at
+all while ready records exist, which is what an unmounted or wrong directory
+looks like. This does not protect the old records once a new file has been
+uploaded. If the files really are gone, upload any file and the next run removes
+their records. A per-item
+failure skips only that item
 and fails the run. Every run logs removed and skipped counts per category at
 INFO level; individual keys are not logged. No live file can be removed in
 the normal scheduler path: each deletion re-checks its precondition against
 fresh state.
+
+**Give each installation its own storage.** An orphan is any object without a
+file record in this installation's database, whoever created it. The job looks
+at every object under `STORAGE_PREFIX`, or in the whole bucket or directory
+when the prefix is empty. If staging and production share a bucket without
+prefixes, each deletes the other's files on its next run. Use a separate bucket
+or directory for each installation, or a separate prefix for every one of them:
+one installation without a prefix still sees all the others. Prefixes must not
+be nested: `app` also lists and deletes everything under `app/staging/`.
+
+Set `STORAGE_PREFIX` before an installation stores its first file. File records
+hold keys without the prefix, so after adding or changing it the existing files
+are not found, and the job deletes their records. On an S3 installation that
+already has files, disable the job and move the objects under the new prefix
+first. With local storage, moving files under a prefix is not enough, because
+the metadata files also hold the full key. Use a separate `STORAGE_DIR`
+instead, in this order: disable the job, stop the API, copy the whole storage
+directory to the new `STORAGE_DIR`, start the API with it, check that downloads
+work, then enable the job. With an empty new directory the job deletes every
+file record.
+
+An older or new database has no record of newer files, so they are orphans
+too:
+
+- **After restoring a database**, put a full copy of the files in place before
+  starting the API (see Backup / restore below), never an empty bucket or
+  directory: the job deletes the record of every file it cannot find. A
+  restored schedule is already due, so the job runs about 10 seconds after
+  start with the default settings, before you can disable it. Files uploaded
+  after the database backup are orphans and are deleted. To keep them, start
+  with a copy of the storage and disable the job. Keep it disabled until the
+  real storage is connected and you have checked that downloads work.
+- **A new database** needs an empty bucket, directory or `STORAGE_PREFIX`.
 
 ## Backup / restore
 
@@ -235,15 +325,58 @@ encryption keys.
 
 - **Postgres** (`DATABASE_URL` set): with a managed database, use the
   provider's automated backups (e.g. RDS snapshots with point-in-time
-  recovery). For ad-hoc dumps, remove `+asyncpg` from the address first,
-  because `pg_dump` and `psql` do not accept it. Use a `pg_dump` that is at
-  least as new as the server, and restore into an empty database:
+  recovery). For ad-hoc dumps, turn the address into one `pg_dump` and `psql`
+  accept: remove `+asyncpg`, and rename the query parameter `ssl` to
+  `sslmode`. Delete any other parameter that only asyncpg knows, such as
+  `prepared_statement_cache_size`, and write `ssl=true` as `sslmode=require` (the command below does that).
+  Use a `pg_dump` that is at least as new as the server, and restore into an
+  empty database:
 
   ```bash
-  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//')
-  pg_dump --no-owner "$DB_URL" > backup.sql
-  psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
+  pg_dump --no-owner "$DB_URL" > backup.sql.tmp && mv backup.sql.tmp backup.sql
   ```
+
+  A failed dump leaves an earlier `backup.sql` as it was. To restore, into an
+  empty database:
+
+  ```bash
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
+  else
+    echo 'backup.sql is missing or incomplete: nothing was restored' >&2
+  fi
+  ```
+
+- **Compose stack** (`docker-compose.prod.yml`): its database is reachable only
+  inside the compose network, so run the tools in the `postgres` service. From
+  the repository root:
+
+  ```bash
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  dc exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql.tmp &&
+    mv backup.sql.tmp backup.sql
+  ```
+
+  To restore, stop the API and replace the database. `dropdb` deletes the
+  current data:
+
+  ```bash
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    dc stop api &&
+      dc exec -T postgres dropdb --force -U sproutkit sproutkit &&
+      dc exec -T postgres createdb -U sproutkit sproutkit &&
+      dc exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql &&
+      dc up -d
+  else
+    echo 'backup.sql is missing or incomplete: nothing was changed' >&2
+  fi
+  ```
+
+  A failed command stops the block, so the API stays stopped. Put the uploaded
+  files back before you run it.
 
 - **Embedded Postgres** (default dev, data dir from `src/db/embedded.py`):
   stop the API (the server owns the data dir), then copy the whole data
@@ -263,9 +396,42 @@ encryption keys.
 
 With `STORAGE_DRIVER=local`, each API server sees only its own disk. If they do
 not share that directory, files uploaded to one are missing on the others, and
-`storage.cleanup` deletes their records. The Helm chart runs two API pods
-without a shared or persistent disk, so set `STORAGE_DRIVER=s3` and the
-`STORAGE_S3_*` settings there, through `existingSecret`.
+`storage.cleanup` deletes their records. The Helm chart runs two API pods, so
+it renders only with one of these values:
+
+- `storage.driver: s3`, with `storage.s3.*`. With `existingSecret`, put the
+  `STORAGE_S3_*` keys in that secret instead of `storage.s3`.
+- `storage.existingClaim`: a `ReadWriteMany` PersistentVolumeClaim, mounted in
+  every API pod. The chart does not create it.
+
+A `storage.driver` value overrides `STORAGE_DRIVER` in `existingSecret`. The
+chart cannot read that secret, so set `storage.driver: s3` also when the secret
+already selects S3. With `api.replicas: 1` the chart also renders without either
+value; on local storage, uploaded files are then lost when the pod is recreated.
+
+#### Upgrading an installation that stores uploads in its pods
+
+`helm upgrade` replaces the pods and their files, so copy the files out of every
+API pod first. Disable the `storage.cleanup` job, and keep users from uploading
+until you are done:
+
+```bash
+for pod in $(kubectl get pods -o name \
+  -l app.kubernetes.io/name=sproutkit,app.kubernetes.io/component=api); do
+  kubectl cp "${pod#pod/}:/root/.local/share/sproutkit/storage" "./storage-backup/${pod#pod/}"
+done
+```
+
+Then copy each pod's directory to the new storage:
+
+- S3: upload the contents of `objects/`, whose paths are the object keys, for
+  example `aws s3 cp --recursive storage-backup/<pod>/objects/ s3://<bucket>/`.
+  Add `<STORAGE_PREFIX>/` to the target if you use a prefix that is not already
+  part of those paths.
+- Shared claim: after the upgrade,
+  `kubectl cp storage-backup/<pod>/. <new-api-pod>:/data/storage`.
+
+Check that downloads work, then enable the job again.
 
 ## Release candidate click-through
 

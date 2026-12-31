@@ -68,7 +68,10 @@ pin a tag, so it is not a supported way to start.
 To work on SproutKit itself instead, clone this repository and see
 [Contributing](#contributing).
 
-## Quick start (development — all terminal, no docker)
+## Quick start (development — contributing to SproutKit)
+
+This is the path for working on SproutKit itself; see [Contributing](#contributing).
+A project started from a release runs the same commands. No docker is needed.
 
 The dev stack is self-contained: the API embeds PostgreSQL (via `pgserver`,
 real Postgres 16 binaries, data in `~/.local/share/sproutkit/pgdata`) and
@@ -80,8 +83,9 @@ single env var swap (`EVENT_BUS_DRIVER=nats`).
 - **`make` and `curl`.** Every command below is a `make` target. macOS: `xcode-select --install`.
   Debian/Ubuntu: `sudo apt-get install make curl`.
 - **Node.js >= 22.18**, for `apps/web` only; the API needs no Node. `make setup` installs Node
-  when none is found. With an older Node, `make setup` warns and `make dev` stops before
-  installing the web app, naming the version it needs.
+  when none is found. With an older Node, `make setup` and `make dev` stop,
+  naming the version they need. For API-only work, `make api-install` needs no Node; `make setup`
+  has installed `uv` by the time it stops.
 - **Python 3.12**, for `apps/api`. You do not install it yourself: `uv` (installed by
   `make setup`) fetches the version pinned in `apps/api/.python-version`.
 
