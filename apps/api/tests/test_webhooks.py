@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -69,6 +70,10 @@ async def _deliveries(session, workspace_id):
         select(WebhookDelivery).where(WebhookDelivery.workspace_id == workspace_id)
     )
     return list(rows.scalars().all())
+
+
+async def _all_deliveries(session):
+    return list((await session.execute(select(WebhookDelivery))).scalars().all())
 
 
 async def test_enqueue_filters_by_event(app):
@@ -327,6 +332,47 @@ async def test_retry_then_exhaustion(app):
         assert delivery.next_retry_at is None
     finally:
         await session.close()
+
+
+async def test_unsaveable_result_stops_after_max_attempts(app, monkeypatch):
+    sent = 0
+
+    async def unsaveable(*args, **kwargs):
+        nonlocal sent
+        sent += 1
+        return False, 500, object()  # no database driver can bind this
+
+    monkeypatch.setattr("src.services.webhooks.deliver_once", unsaveable)
+    workspace_id = str(uuid.uuid4())
+    session, service = await _service(app)
+    try:
+        sub, _ = await service.create_subscription(
+            workspace_id, url="https://example.com/hook", events=["member.joined"]
+        )
+        session.add(_delivery(sub.id, workspace_id))
+        await session.commit()
+    finally:
+        await session.close()
+
+    start = now_utc()
+    for hour in range(1, MAX_ATTEMPTS + 4):
+        later = start + timedelta(hours=hour)
+        monkeypatch.setattr("src.services.webhooks.now_utc", lambda later=later: later)
+        async with SessionFactory() as own:
+            # Other tests leave due rows behind, so only this subscription is free.
+            others = {d.subscription_id for d in await _all_deliveries(own)} - {sub.id}
+            with contextlib.suppress(Exception):
+                await dispatch_due(own, service._secrets, busy=others)
+
+    assert sent == MAX_ATTEMPTS
+    async with SessionFactory() as own:
+        delivery = (await _deliveries(own, workspace_id))[0]
+    assert delivery.status == WebhookDeliveryStatus.EXHAUSTED
+    assert delivery.attempt_count == MAX_ATTEMPTS
+
+    async with SessionFactory() as own:
+        redelivered = await WebhookService(own).redeliver(workspace_id, delivery.id)
+    assert redelivered.attempt_count == MAX_ATTEMPTS - 1
 
 
 async def test_delivery_interrupted_mid_request_is_retried(app, monkeypatch):
