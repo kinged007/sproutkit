@@ -238,12 +238,12 @@ encryption keys.
   recovery). For ad-hoc dumps, turn the address into one `pg_dump` and `psql`
   accept: remove `+asyncpg`, and rename the query parameter `ssl` to
   `sslmode`. Delete any other parameter that only asyncpg knows, such as
-  `prepared_statement_cache_size`, and write `ssl=true` as `sslmode=require`.
+  `prepared_statement_cache_size`, and write `ssl=true` as `sslmode=require` (the command below does that).
   Use a `pg_dump` that is at least as new as the server, and restore into an
   empty database:
 
   ```bash
-  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=/\1sslmode=/')
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
   pg_dump --no-owner "$DB_URL" > backup.sql
   psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
   ```
@@ -253,22 +253,24 @@ encryption keys.
   the repository root:
 
   ```bash
-  C="docker compose -f infra/docker/docker-compose.prod.yml"
-  $C exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  dc exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql
   ```
 
   To restore, stop the API and replace the database. `dropdb` deletes the
   current data:
 
   ```bash
-  $C stop api
-  $C exec -T postgres dropdb --force -U sproutkit sproutkit
-  $C exec -T postgres createdb -U sproutkit sproutkit
-  $C exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql
-  $C up -d
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  dc stop api &&
+    dc exec -T postgres dropdb --force -U sproutkit sproutkit &&
+    dc exec -T postgres createdb -U sproutkit sproutkit &&
+    dc exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql &&
+    dc up -d
   ```
 
-  Put the uploaded files back before the last command.
+  A failed command stops the block, so the API stays stopped. Put the uploaded
+  files back before you run it.
 
 - **Embedded Postgres** (default dev, data dir from `src/db/embedded.py`):
   stop the API (the server owns the data dir), then copy the whole data

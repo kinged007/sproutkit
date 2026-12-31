@@ -1,3 +1,6 @@
+# Database dump from docs/OPERATIONS.md
+backup.sql
+
 # Python
 __pycache__/
 *.py[cod]
