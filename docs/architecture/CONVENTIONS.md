@@ -219,7 +219,7 @@ Source: ARCHITECTURE.md §4 and §9, `apps/api/src/api/deps.py`, `apps/api/src/c
 ## DATA — models, services, migrations
 
 Source: `apps/api/src/models/`, `apps/api/src/services/`, `docs/MIGRATIONS.md`,
-[DECISIONS.md D-04](../product/DECISIONS.md), `AGENTS.md` (High-impact files).
+[DECISIONS.md D-04](../product/DECISIONS.md), `AGENTS.md` (Widely imported).
 
 - **CONV-DATA-01** Id and id-shaped foreign-key columns use `StringUUID` from
   `apps/api/src/db/base.py`, with `default=lambda: str(uuid.uuid4())` for primary keys. Models
@@ -253,10 +253,10 @@ Source: `apps/api/src/models/`, `apps/api/src/services/`, `docs/MIGRATIONS.md`,
   Why: one place defines names, types and defaults.
   Check: `grep -rnE "os\.environ|os\.getenv" apps/api/src` prints only the lines listed under
   CONV-DATA-06 in Known deviations.
-- **CONV-DATA-07** A change to a file listed under "High-impact files" in `AGENTS.md` names the
+- **CONV-DATA-07** A change to a file listed under "Widely imported" in `AGENTS.md` names the
   importers it checked in the plan. A change to a model, `apps/api/src/db/session.py` or
   `apps/api/src/settings.py` states the effect on adopters' migrations and `.env`.
-  Why: these files are imported by 9-17 others.
+  Why: a change to one of these files reaches many importers.
   Check: read: the plan names the importers (`grep -rn "<module>" apps/api/src apps/web/src`).
 
 ## FE — web (Refine)
