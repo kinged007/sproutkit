@@ -157,6 +157,19 @@ dependencies the milestone needs are approved separately (ADMISSION §5).
 
 ---
 
+## D-14 — Limits on what an API key may grant live in the service layer
+
+**Accepted:** 2026-12-31
+
+**Decision:** request authorization stays in `apps/api/src/api/deps.py`. A limit on what a
+key may hand out (a role, a member's role, an invitation, a new key) is enforced in the
+service, through `beyond_key`, because it needs the target row that the service loads.
+
+**Means:** a key never grants a permission it does not hold. CONV-AUTH-03 in
+[CONVENTIONS.md](../architecture/CONVENTIONS.md) states the rule and its check.
+
+---
+
 ## Open — not decided
 
 ### O-1 — Repository visibility

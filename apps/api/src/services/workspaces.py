@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import secrets
 import uuid
+from collections.abc import Iterable
 from datetime import timedelta
 
 from sqlalchemy import delete, func, select
@@ -82,6 +83,26 @@ _REACTIVATE_ALLOWED: dict[str, bool] = {
     MemberStatus.INVITED.value: False,
     MemberStatus.SUSPENDED.value: True,
 }
+
+
+def beyond_key(permissions: Iterable[str], minting_key: ApiKey | None) -> set[str]:
+    """The permissions a request would grant that its API key does not hold."""
+    if minting_key is None or "*" in minting_key.permissions:
+        return set()
+    return set(permissions) - set(minting_key.permissions)
+
+
+def _role_grants(name: str, permissions: Iterable[str]) -> set[str]:
+    # A manager may assign any role up to admin, whatever its own role lists.
+    manager = permissions_for_role("admin") if is_manager_role_name(name) else []
+    return set(permissions) | set(manager)
+
+
+def _refuse_grant(denied: set[str]) -> None:
+    if denied:
+        raise WorkspaceForbidden(
+            f"cannot grant permissions you do not have: {', '.join(sorted(denied))}"
+        )
 
 
 def is_owner_role_name(name: str | None) -> bool:
@@ -523,6 +544,7 @@ class WorkspaceService:
         *,
         actor: User,
         ip_address: str | None = None,
+        minting_key: ApiKey | None = None,
     ) -> WorkspaceMember:
         _, actor_role = await self._require_active_member(workspace_id, actor)
         if not is_manager_role_name(actor_role.name):
@@ -538,6 +560,12 @@ class WorkspaceService:
             raise WorkspaceError("role not found in workspace")
         if is_owner_role_name(role.name):
             raise WorkspaceConflict("cannot assign the owner role")
+        held = (
+            _role_grants(current_role.name, current_role.permissions)
+            if current_role is not None
+            else set()
+        )
+        _refuse_grant(beyond_key(_role_grants(role.name, role.permissions) - held, minting_key))
         from_role = current_role.name if current_role is not None else None
         member.role_id = role.id
         await self._session.commit()
@@ -712,6 +740,7 @@ class WorkspaceService:
         *,
         actor: User,
         ip_address: str | None = None,
+        minting_key: ApiKey | None = None,
     ) -> WorkspaceMember:
         await self._require_manager(workspace_id, actor)
         member = await self._session.get(WorkspaceMember, member_id)
@@ -719,6 +748,8 @@ class WorkspaceService:
             raise WorkspaceError("member not found in workspace")
         if not _REACTIVATE_ALLOWED.get(member.status, False):
             raise WorkspaceConflict("member is not suspended")
+        role = await self._session.get(Role, member.role_id)
+        _refuse_grant(beyond_key(_role_grants(role.name, role.permissions), minting_key))
         member.status = "active"
         await self._session.commit()
         await publish_audit(
@@ -864,15 +895,10 @@ class WorkspaceService:
         because the seed also invites on behalf of a suspended owner.
         """
         _, actor_role = await self._require_active_member(workspace_id, actor)
-        denied: set[str] = set()
+        denied = beyond_key(_role_grants(role.name, role.permissions), minting_key)
         if not is_manager_role_name(actor_role.name):
             denied |= set(role.permissions) - set(actor_role.permissions)
-        if minting_key is not None and "*" not in minting_key.permissions:
-            denied |= set(role.permissions) - set(minting_key.permissions)
-        if denied:
-            raise WorkspaceForbidden(
-                f"cannot grant permissions you do not have: {', '.join(sorted(denied))}"
-            )
+        _refuse_grant(denied)
 
     async def create_invitation(
         self,
@@ -1280,6 +1306,7 @@ class WorkspaceService:
         # passes an explicit actor instead.
         actor: User,
         ip_address: str | None = None,
+        minting_key: ApiKey | None = None,
     ) -> Role:
         name = name.strip()
         if not name:
@@ -1288,6 +1315,7 @@ class WorkspaceService:
         is_owner = "*" in actor_role.permissions
         assignable = set(actor_role.permissions)
         self._check_permissions_assignable(permissions, assignable, owner=is_owner)
+        _refuse_grant(beyond_key(_role_grants(name, permissions), minting_key))
         await self._check_name_free(workspace_id, name)
         role = Role(
             workspace_id=workspace_id,
@@ -1320,6 +1348,7 @@ class WorkspaceService:
         permissions: list[str] | None = None,
         actor: User,
         ip_address: str | None = None,
+        minting_key: ApiKey | None = None,
     ) -> Role:
         if name is not None:
             name = name.strip()
@@ -1338,6 +1367,9 @@ class WorkspaceService:
         assignable = set(actor_role.permissions)
         changed = False
         if name is not None and name != role.name:
+            # Single-workspace mode picks a newcomer's role by name, so a rename grants.
+            if minting_key is not None:
+                raise WorkspaceForbidden("api keys cannot rename roles")
             await self._check_name_free(workspace_id, name, exclude_id=role.id)
             role.name = name
             changed = True
@@ -1350,6 +1382,8 @@ class WorkspaceService:
         # role to custom.
         if permissions is not None and sorted(permissions) != sorted(role.permissions or []):
             self._check_permissions_assignable(permissions, assignable, owner=is_owner)
+            added = set(permissions) - set(role.permissions or [])
+            _refuse_grant(beyond_key(added, minting_key))
             role.permissions = permissions
             changed = True
         if not changed:

@@ -174,10 +174,12 @@ Source: ARCHITECTURE.md §4 and §9, `apps/api/src/api/deps.py`, `apps/api/src/c
   Counting `require_superuser` mentions does not test the rule: it also matches the import and
   two docstring lines.
 - **CONV-AUTH-03** API-key requests are authorized against the key's own permission list, never
-  the owner's role. That logic lives in `require_permission` and `require_key_permission`
-  (`apps/api/src/api/deps.py`) only.
+  the owner's role. Request authorization lives in `require_permission` and
+  `require_key_permission` (`apps/api/src/api/deps.py`) only. A limit on what a key may grant
+  depends on the target row, so it lives in the service and goes through `beyond_key`
+  (`apps/api/src/services/workspaces.py`), with the key passed as `minting_key` (D-14).
   Why: a leaked key is limited to the permissions it was minted with.
-  Check: `grep -rn "api_key.permissions" apps/api/src | grep -v "^apps/api/src/api/deps.py"` prints four lines: two in `jobs.py` (listed under CONV-AUTH-03 in Known deviations) and two that only report the key's grant (`workspaces.py`, `auth.py`).
+  Check: `grep -rnE "(in |set\()([a-z_]+\.)?(api_key|minting_key)\.permissions" apps/api/src | grep -v "^apps/api/src/api/deps.py"` prints four lines: two in `jobs.py` (listed under CONV-AUTH-03 in Known deviations) and the two in `beyond_key`.
 - **CONV-AUTH-04** Every authenticated page is a route inside the `/` layout wrapped in
   `<Authenticated fallback={<ToLogin />}>` in `apps/web/src/App.tsx`. Routes outside it are the
   public set: `/login`, `/register`, `/forgot-password`, `/reset-password`,

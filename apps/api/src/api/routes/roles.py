@@ -12,6 +12,7 @@ from src.api.deps import (
     get_current_user,
     get_current_workspace_id,
     require_permission,
+    resolve_auth_principal,
 )
 from src.core.dates import iso_or_none
 from src.core.permissions import ALL_PERMISSIONS, ROLE_CREATE, ROLE_READ
@@ -123,6 +124,7 @@ async def create_role(
     request: Request,
     workspace_id: str = Depends(get_current_workspace_id),
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     _=Depends(require_permission(ROLE_CREATE)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
@@ -134,6 +136,7 @@ async def create_role(
             description=body.description,
             permissions=body.permissions,
             actor=user,
+            minting_key=principal.api_key,
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
@@ -154,6 +157,7 @@ async def update_role(
     request: Request,
     workspace_id: str = Depends(get_current_workspace_id),
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     _=Depends(require_permission(ROLE_CREATE)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
@@ -166,6 +170,7 @@ async def update_role(
             description=body.description,
             permissions=body.permissions,
             actor=user,
+            minting_key=principal.api_key,
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:

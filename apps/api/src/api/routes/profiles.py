@@ -296,6 +296,9 @@ async def set_user_password(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "use /auth/change-password for your own password"
         )
+    # The password signs in as the target, with more than any key holds.
+    if principal.api_key is not None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "api keys cannot perform this action")
     target = await db.get(User, target_id)
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "user or profile not found")

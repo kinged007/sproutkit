@@ -401,7 +401,7 @@ async def test_edit_operations_require_matching_key_permission(app_client):
     assert resp.status_code == 403
 
     # role:create — create a custom role
-    role_key = await _create_key(client, headers, "role-manage", ["role:create"])
+    role_key = await _create_key(client, headers, "role-manage", ["role:create", "member:read"])
     role_kh = _key_headers(role_key["key"], ws["id"])
     resp = await client.post(
         "/api/v1/roles",

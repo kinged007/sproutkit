@@ -114,6 +114,12 @@ The rollover, the quota test and the increment are one `UPDATE` and
 `authenticate` takes the row lock, so concurrent requests on one key cannot
 over-grant the budget.
 
+API key grants: a key never grants a permission it does not hold, whatever its
+creator's role. This covers role create and edit, member role change and
+reactivation, invitations and new keys. A role named `owner` or `admin` counts
+as holding the default admin permissions, because its holders may assign roles.
+A key cannot rename a role or set another member's password.
+
 Browser session storage model: the refresh token is never JS-readable (HttpOnly cookie, path `/api/v1/auth`); the 15-min access JWT lives in frontend memory only (nothing persists, so boot does one silent `POST /auth/refresh` — via the shared `ensureSession()` single-flight used by both `authProvider.check()` and the dataProvider 401 retry — to restore the session after reload, skipped entirely when the `tf_has_session` marker is absent). Cookie refresh/logout require the `X-Requested-With: XMLHttpRequest` header plus an allowlisted `Origin`/`Referer` (CSRF mitigation); non-browser JSON clients are unaffected. Future session endpoints (OAuth/2FA variants) must reuse `src/core/security/cookies.py` rather than reimplementing flags.
 
 Session binding: every authenticated request costs one extra PK lookup

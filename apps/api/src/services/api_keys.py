@@ -22,7 +22,7 @@ from src.models.api_key import (
     ApiKey,
 )
 from src.models.workspace import User
-from src.services.workspaces import WorkspaceService
+from src.services.workspaces import WorkspaceService, beyond_key
 
 
 class ApiKeyError(Exception):
@@ -131,12 +131,13 @@ class ApiKeyService:
         # Notification scopes are key-only: any member may hold them on a key
         # (notifications are personal); the role cap applies to the rest.
         capped = requested - set(KEY_ONLY_PERMISSIONS)
-        allowed = set(role.permissions)
-        if minting_key is not None and "*" not in minting_key.permissions:
-            allowed &= set(minting_key.permissions)
-        if "*" not in allowed and not capped <= allowed:
-            denied = sorted(capped - allowed)
-            raise ApiKeyForbidden(f"cannot grant permissions you do not have: {', '.join(denied)}")
+        denied = set() if "*" in role.permissions else capped - set(role.permissions)
+        # A minting key passes on no scope it lacks, key-only ones included.
+        denied |= beyond_key(requested, minting_key)
+        if denied:
+            raise ApiKeyForbidden(
+                f"cannot grant permissions you do not have: {', '.join(sorted(denied))}"
+            )
 
         usage_quota = _quota(usage_quota)
         if expires_at is not None and ensure_utc(expires_at) <= now_utc():
