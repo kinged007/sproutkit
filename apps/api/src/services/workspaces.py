@@ -907,6 +907,44 @@ class WorkspaceService:
             denied |= granted - set(actor_role.permissions)
         _refuse_grant(denied)
 
+    async def require_can_set_password(
+        self, workspace_id: str, target_id: str, *, actor: User
+    ) -> None:
+        """Setting a password signs in as the target, so the actor needs all they hold."""
+        _, actor_role = await self._require_active_member(workspace_id, actor)
+        # A password opens every workspace the account is in, whatever its status there.
+        elsewhere = await self._session.execute(
+            select(WorkspaceMember.id)
+            .where(
+                WorkspaceMember.user_id == target_id,
+                WorkspaceMember.workspace_id != workspace_id,
+            )
+            .limit(1)
+        )
+        invited = await self._session.execute(
+            select(Invitation.id)
+            .join(User, func.lower(User.email) == Invitation.email)
+            .where(
+                User.id == target_id,
+                Invitation.workspace_id != workspace_id,
+                Invitation.status == "pending",
+                Invitation.expires_at > now_utc(),
+            )
+            .limit(1)
+        )
+        if elsewhere.first() is not None or invited.first() is not None:
+            raise WorkspaceForbidden(
+                "this account belongs to other workspaces; its owner must reset the password"
+            )
+        target = await self.get_membership(workspace_id, target_id)
+        if "*" in actor_role.permissions or target is None:
+            return
+        _, target_role = target
+        _refuse_grant(
+            _role_grants(target_role.name, target_role.permissions)
+            - _role_grants(actor_role.name, actor_role.permissions)
+        )
+
     async def create_invitation(
         self,
         *,

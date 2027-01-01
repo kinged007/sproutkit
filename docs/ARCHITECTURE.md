@@ -125,6 +125,11 @@ role the name `owner` or `admin`, or rename the `admin` role to something else.
 Single-workspace mode picks a newcomer's role by name, so there only an owner or admin can
 rename a role to or from `viewer`, `editor` or `SINGLE_WORKSPACE_DEFAULT_ROLE`.
 
+Setting another member's password signs in as them, so the caller's role must hold
+every permission the target's role holds. An account that belongs to, or is invited to,
+another workspace is refused, because the password opens all of them. Deployment admins are
+exempt from both rules.
+
 Browser session storage model: the refresh token is never JS-readable (HttpOnly cookie, path `/api/v1/auth`); the 15-min access JWT lives in frontend memory only (nothing persists, so boot does one silent `POST /auth/refresh` — via the shared `ensureSession()` single-flight used by both `authProvider.check()` and the dataProvider 401 retry — to restore the session after reload, skipped entirely when the `tf_has_session` marker is absent). Cookie refresh/logout require the `X-Requested-With: XMLHttpRequest` header plus an allowlisted `Origin`/`Referer` (CSRF mitigation); non-browser JSON clients are unaffected. Future session endpoints (OAuth/2FA variants) must reuse `src/core/security/cookies.py` rather than reimplementing flags.
 
 Session binding: every authenticated request costs one extra PK lookup

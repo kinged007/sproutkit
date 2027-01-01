@@ -36,7 +36,7 @@ from src.services.serializers import (
     session_to_dict,
     strip_private_custom_data,
 )
-from src.services.workspaces import WorkspaceService
+from src.services.workspaces import WorkspaceForbidden, WorkspaceService
 
 logger = logging.getLogger(__name__)
 
@@ -290,7 +290,8 @@ async def set_user_password(
 
     Self, the workspace owner and superusers are refused: overwriting their
     password is account takeover, not profile editing, and their own settings
-    already cover it with a proof the caller holds (current password / 2FA).
+    already cover it with a proof the caller holds (current password / 2FA). A
+    caller may only set the password of a member who holds nothing they lack.
     """
     if target_id == principal.user.id:
         raise HTTPException(
@@ -309,6 +310,13 @@ async def set_user_password(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, "cannot change the workspace owner's password"
         )
+    if not principal.is_deployment_admin:
+        try:
+            await WorkspaceService(db).require_can_set_password(
+                workspace_id, target_id, actor=principal.user
+            )
+        except WorkspaceForbidden as exc:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
     await AuthService(db, container.bus).change_password(
         target,
         body.new_password,
