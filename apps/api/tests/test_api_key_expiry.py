@@ -4,8 +4,8 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import tempfile
-import threading
 import uuid
 from contextlib import suppress
 from datetime import timedelta, timezone
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from src.core.dates import ensure_utc, now_utc
 from src.db.base import Base
-from src.db.embedded import _kill_postmaster, embedded_uri
+from src.db.embedded import _kill_postmaster, _server_alive, embedded_uri
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.jobs.builtin import api_key_cleanup
@@ -403,33 +403,6 @@ def _raw_dsn(sqlalchemy_url: str) -> str:
     return sqlalchemy_url.replace("postgresql+asyncpg://", "postgresql://", 1)
 
 
-def _postgres_reachable(url: str) -> bool:
-    dsn = _raw_dsn(url)
-    ok = False
-
-    def _probe() -> None:
-        nonlocal ok
-
-        async def _ping() -> None:
-            conn = await asyncpg.connect(dsn, timeout=5)
-            try:
-                await conn.execute("SELECT 1")
-            finally:
-                await conn.close()
-
-        try:
-            asyncio.run(_ping())
-            ok = True
-        except Exception:
-            ok = False
-
-    # Own thread: asyncio.run refuses to nest, and this runs beside async fixtures.
-    thread = threading.Thread(target=_probe, daemon=True)
-    thread.start()
-    thread.join(timeout=10)
-    return ok
-
-
 @pytest.fixture(scope="module")
 def postgres_url() -> str:
     """URL of a throwaway Postgres, or skip when none can be had.
@@ -441,28 +414,28 @@ def postgres_url() -> str:
     """
     override = os.environ.get("TEST_POSTGRES_URL")
     if override:
-        if not _postgres_reachable(override):
-            pytest.skip(f"TEST_POSTGRES_URL is not reachable: {override}")
+        if not _server_alive(_raw_dsn(override)):
+            pytest.skip("TEST_POSTGRES_URL is not reachable")
         yield override
         return
 
     scratch = Path(tempfile.mkdtemp(prefix="saas-apikey-recheck-pg-"))
     saved = os.environ.get("EMBEDDED_DB_DIR")
     os.environ["EMBEDDED_DB_DIR"] = str(scratch)
+    # SIGTERM would otherwise end the run without `finally`, leaving the postmaster up.
+    previous_sigterm = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        url: str | None = None
         try:
             url = embedded_uri()
         except Exception as exc:  # pgserver missing or cannot start on this host
             pytest.skip(f"postgres unavailable: {exc}")
-        try:
-            yield url
-        finally:
-            # Ours to stop: fast-shutdown the scratch postmaster, then drop the dir.
-            with suppress(Exception):
-                _kill_postmaster()
-            shutil.rmtree(scratch, ignore_errors=True)
+        yield url
     finally:
+        # A failed start can also leave a postmaster running.
+        with suppress(Exception):
+            _kill_postmaster()
+        shutil.rmtree(scratch, ignore_errors=True)
+        signal.signal(signal.SIGTERM, previous_sigterm)
         os.environ.pop("EMBEDDED_DB_DIR", None)
         if saved is not None:
             os.environ["EMBEDDED_DB_DIR"] = saved
@@ -470,7 +443,7 @@ def postgres_url() -> str:
 
 @pytest.fixture
 async def pg_session_factory(postgres_url) -> async_sessionmaker[AsyncSession]:
-    """All tables on the throwaway Postgres, dropped again afterwards.
+    """All tables on an empty Postgres, dropped again afterwards.
 
     Models are the source of truth and render natively on Postgres
     (StringUUID, src/db/base.py), so create_all is safe; api_keys has no
@@ -479,6 +452,27 @@ async def pg_session_factory(postgres_url) -> async_sessionmaker[AsyncSession]:
     engine = create_async_engine(postgres_url)
     try:
         async with engine.begin() as conn:
+            # pg_catalog lists every schema, including tables this role cannot read.
+            existing = (
+                await conn.scalars(
+                    text(
+                        "select n.nspname || '.' || c.relname from pg_class c "
+                        "join pg_namespace n on n.oid = c.relnamespace "
+                        "where c.relkind in ('r', 'p', 'v', 'm', 'f') "
+                        "and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' "
+                        "order by 1"
+                    )
+                )
+            ).all()
+            if existing:
+                # No URL and no traceback: both would print the password.
+                pytest.fail(
+                    "Refusing to use TEST_POSTGRES_URL: the database already has "
+                    f"{len(existing)} table(s) or view(s), e.g. {', '.join(existing[:5])}. "
+                    "This fixture creates and drops tables. Point it at an empty "
+                    "database or unset it.",
+                    pytrace=False,
+                )
             await conn.run_sync(Base.metadata.create_all)
         yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
         async with engine.begin() as conn:
