@@ -8,7 +8,7 @@ import signal
 import tempfile
 import uuid
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import asyncpg
@@ -80,10 +80,13 @@ async def test_non_utc_offset_expiry_stores_the_requested_instant(app_client):
     ws = await create_workspace(client, owner)
     headers = ws_headers(owner, ws["id"])
 
-    # 2027-01-01T14:00+09:00 is the same instant as 2027-01-01T05:00Z.
-    resp = await _create_key(client, headers, body={"expires_at": "2027-01-01T14:00:00+09:00"})
+    requested = now_utc().replace(microsecond=0) + timedelta(days=30)
+    resp = await _create_key(
+        client,
+        headers,
+        body={"expires_at": requested.astimezone(timezone(timedelta(hours=9))).isoformat()},
+    )
     assert resp.status_code == 201, resp.text
-    requested = datetime(2027, 1, 1, 5, 0, tzinfo=UTC)
 
     key = resp.json()
     assert key["expires_at"] == requested.isoformat()
@@ -123,7 +126,8 @@ async def test_create_rejects_past_and_naive_expiry(app_client):
     assert "future" in resp.json()["detail"]
 
     # A naive datetime has no offset, so the instant is ambiguous.
-    resp = await _create_key(client, headers, body={"expires_at": "2027-01-01T00:00:00"})
+    naive = (now_utc() + timedelta(days=30)).replace(tzinfo=None).isoformat()
+    resp = await _create_key(client, headers, body={"expires_at": naive})
     assert resp.status_code == 422
 
 
