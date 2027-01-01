@@ -26,7 +26,7 @@ from src.storage.base import AccessDenied, ListPage, StorageUnavailable, StoredO
 from src.storage.local import LocalStorageAdapter
 from src.storage.memory import MemoryStorageAdapter
 from tests.conftest import run_job_via_scheduler
-from tests.test_oauth_linking import pg_session_factory, postgres_url  # noqa: F401
+from tests.postgres_fixtures import pg_session_factory, postgres_url  # noqa: F401
 
 NOW = datetime(2026, 1, 15, 12, 0, tzinfo=UTC)
 OLD = NOW - timedelta(hours=48)

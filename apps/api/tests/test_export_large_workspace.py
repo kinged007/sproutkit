@@ -7,7 +7,7 @@ from sqlalchemy import insert
 from src.models.conversation import Conversation, Message
 from src.models.workspace import Role, User, Workspace, WorkspaceMember
 from src.services.search_export import SearchExportService
-from tests.test_oauth_linking import pg_session_factory, postgres_url  # noqa: F401
+from tests.postgres_fixtures import pg_session_factory, postgres_url  # noqa: F401
 
 CONVERSATIONS = 32_768
 
