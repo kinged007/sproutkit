@@ -98,6 +98,12 @@ def _role_grants(name: str, permissions: Iterable[str]) -> set[str]:
     return set(permissions) | set(manager)
 
 
+def _refuse_reserved_name() -> None:
+    raise WorkspaceForbidden(
+        "only the workspace owner can give or remove the owner and admin role names"
+    )
+
+
 def _refuse_grant(denied: set[str]) -> None:
     if denied:
         raise WorkspaceForbidden(
@@ -895,9 +901,10 @@ class WorkspaceService:
         because the seed also invites on behalf of a suspended owner.
         """
         _, actor_role = await self._require_active_member(workspace_id, actor)
-        denied = beyond_key(_role_grants(role.name, role.permissions), minting_key)
+        granted = _role_grants(role.name, role.permissions)
+        denied = beyond_key(granted, minting_key)
         if not is_manager_role_name(actor_role.name):
-            denied |= set(role.permissions) - set(actor_role.permissions)
+            denied |= granted - set(actor_role.permissions)
         _refuse_grant(denied)
 
     async def create_invitation(
@@ -1170,21 +1177,17 @@ class WorkspaceService:
 
     async def _single_workspace_role(self, workspace_id: str) -> Role:
         """Auto-join role: SINGLE_WORKSPACE_DEFAULT_ROLE, else
-        viewer/editor/admin/oldest remaining non-owner role.
+        viewer/editor/the narrowest remaining role within a default member's permissions.
 
         Each rung is matched by folded name over the workspace's non-owner roles,
         so a custom role works too and an unknown, blank or "owner" value falls
         through the chain. The wider chain keeps a later login working when the
-        viewer role was renamed or removed, instead of bricking every later
-        login. The last resort is the oldest remaining role, ties broken by
-        name — the order `list_roles` returns — so the grant does not depend on
-        the query plan.
+        viewer role was renamed or removed. The last resort takes the fewest
+        permissions, then the oldest, then the first name, and never a role
+        named admin or holding more than the default viewer and editor do.
 
-        Raises when the workspace has no non-owner role at all: there is
-        nothing to join with, and the caller skips the join rather than
-        granting owner. An owner-only workspace and one holding only a legacy
-        owner-cased row both reach that, since is_owner_role_name drops those
-        from the candidates."""
+        Raises when no rung matches: there is nothing safe to join with, and the
+        caller skips the join."""
         from src.settings import settings
 
         # `_ROLE_PICK_ORDER` so an indistinguishable pair resolves to the same
@@ -1201,22 +1204,32 @@ class WorkspaceService:
                 roles.setdefault(role.name.lower(), role)
         configured = settings.single_workspace_default_role.strip()
         folded = configured.lower()
-        for name in (folded, self.SINGLE_WORKSPACE_FALLBACK_ROLE, "editor", "admin"):
+        for name in (folded, self.SINGLE_WORKSPACE_FALLBACK_ROLE, "editor"):
             if role := roles.get(name):
                 break
         else:
-            oldest = min(roles.values(), key=lambda r: (r.created_at, r.name), default=None)
-            if oldest is None:
+            # Nobody chose this role, so it may hold no more than a default member does.
+            member = set(permissions_for_role("viewer")) | set(permissions_for_role("editor"))
+            narrowest = min(
+                (
+                    r
+                    for r in roles.values()
+                    if not is_manager_role_name(r.name) and set(r.permissions) <= member
+                ),
+                key=lambda r: (len(r.permissions), r.created_at, r.name),
+                default=None,
+            )
+            if narrowest is None:
                 raise WorkspaceError(f"workspace {workspace_id} has no non-owner role to join")
             logger.warning(
-                "SINGLE_WORKSPACE_DEFAULT_ROLE=%r, %r, 'editor' and 'admin' all absent in "
-                "workspace %s; granting oldest remaining role %r",
+                "SINGLE_WORKSPACE_DEFAULT_ROLE=%r, %r and 'editor' all absent in "
+                "workspace %s; granting narrowest remaining role %r",
                 configured,
                 self.SINGLE_WORKSPACE_FALLBACK_ROLE,
                 workspace_id,
-                oldest.name,
+                narrowest.name,
             )
-            role = oldest
+            role = narrowest
         if folded not in ("", "owner") and folded not in roles:
             logger.warning(
                 "SINGLE_WORKSPACE_DEFAULT_ROLE=%r not found in workspace %s; granted %r",
@@ -1276,6 +1289,22 @@ class WorkspaceService:
                     f"cannot grant permissions you do not have: {', '.join(denied)}"
                 )
 
+    def _check_may_rename(self, old: str, new: str, actor_role: Role) -> None:
+        # Single-workspace mode picks a newcomer's role by these names.
+        from src.settings import settings
+
+        if not settings.single_workspace:
+            return
+
+        configured = settings.single_workspace_default_role.strip().lower()
+        joined_by = {configured, self.SINGLE_WORKSPACE_FALLBACK_ROLE, "editor"}
+        if old.lower() == new.lower() or is_manager_role_name(actor_role.name):
+            return
+        if {old.lower(), new.lower()} & joined_by:
+            raise WorkspaceForbidden(
+                "only the workspace owner or an admin can give or remove this role name"
+            )
+
     async def _check_name_free(
         self, workspace_id: str, name: str, *, exclude_id: str | None = None
     ) -> None:
@@ -1314,6 +1343,8 @@ class WorkspaceService:
         _, actor_role = await self._require_active_member(workspace_id, actor)
         is_owner = "*" in actor_role.permissions
         assignable = set(actor_role.permissions)
+        if is_manager_role_name(name) and not is_owner:
+            _refuse_reserved_name()
         self._check_permissions_assignable(permissions, assignable, owner=is_owner)
         _refuse_grant(beyond_key(_role_grants(name, permissions), minting_key))
         await self._check_name_free(workspace_id, name)
@@ -1370,6 +1401,10 @@ class WorkspaceService:
             # Single-workspace mode picks a newcomer's role by name, so a rename grants.
             if minting_key is not None:
                 raise WorkspaceForbidden("api keys cannot rename roles")
+            # The manager gates match on the name, so it is the owner's to hand out.
+            if is_manager_role_name(name) != is_manager_role_name(role.name) and not is_owner:
+                _refuse_reserved_name()
+            self._check_may_rename(role.name, name, actor_role)
             await self._check_name_free(workspace_id, name, exclude_id=role.id)
             role.name = name
             changed = True

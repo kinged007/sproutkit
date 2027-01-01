@@ -173,8 +173,8 @@ class Settings(BaseSettings):
     single_workspace: bool = False
     # Role given to users who auto-join the single workspace: any of its
     # system or custom role names (SINGLE_WORKSPACE_DEFAULT_ROLE). An unknown
-    # or blank name falls through viewer -> editor -> admin -> an arbitrary
-    # remaining non-owner role; a workspace with no non-owner role grants no
+    # or blank name falls through viewer -> editor -> the narrowest remaining role
+    # within the default viewer and editor permissions; with no such role it grants no
     # membership. The name only picks the role a new member gets: changing an
     # existing member's role, suspending one and reactivating one check the
     # role name ("owner"/"admin", any case) and transferring ownership checks
