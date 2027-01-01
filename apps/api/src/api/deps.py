@@ -209,7 +209,16 @@ async def resolve_or_deny(principal: AuthPrincipal, lookup, missing_detail: str)
     return record
 
 
+def _names_workspace(path_id: str, workspace_id: UUID) -> bool:
+    try:
+        return uuid.UUID(path_id) == workspace_id
+    except ValueError:
+        # Names no workspace at all; the route's own validation answers it.
+        return True
+
+
 async def get_current_workspace_id(
+    request: Request,
     x_workspace_id: Annotated[UUID | None, Header(alias="X-Workspace-ID")] = None,
 ) -> str:
     """Required X-Workspace-ID header, canonicalised to str.
@@ -221,6 +230,12 @@ async def get_current_workspace_id(
     """
     if not x_workspace_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "X-Workspace-ID header is required")
+    # Permissions are checked in this workspace, so a path naming another one is refused.
+    path_id = request.path_params.get("workspace_id")
+    if path_id is not None and not _names_workspace(path_id, x_workspace_id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "X-Workspace-ID does not match the workspace in the path"
+        )
     return str(x_workspace_id)
 
 
