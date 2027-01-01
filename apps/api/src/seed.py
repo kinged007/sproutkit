@@ -258,6 +258,8 @@ async def main() -> None:
                     first_name=first_name,
                     last_name=last_name,
                 )
+                user.email_verified_at = now_utc()
+                await session.commit()
                 logger.info("created demo user %s", email)
             users[email] = user
 

@@ -44,15 +44,17 @@ report() {
   fi
 }
 
-echo "==> CONV-AUTH-03: api_key permission checks live in deps.py only"
-# `in api_key.permissions` is the authorization check itself; the two lines in
-# `workspaces.py` / `auth.py` only report the key's grant, so they stay green
-# without pinning. jobs.py:242 and :291 check inside the route (Known
+echo "==> CONV-AUTH-03: key permissions are checked in deps.py and beyond_key only"
+# `in` and `set(` mark a check on a key's permissions; lines that only report
+# the grant match neither. `beyond_key` is allowed by its two lines, so any
+# other service check goes red. jobs.py:242 and :291 check inside the route (Known
 # deviation): allowlisted by file and line. When the jobs routes move into
 # deps.py, delete these.
-OUT="$(nomatch_ok grep -rn "in api_key.permissions" apps/api/src \
+OUT="$(nomatch_ok grep -rnE "(in |set\()([a-z_]+\.)?(api_key|minting_key)\.permissions" apps/api/src \
   | nomatch_ok grep -v "^apps/api/src/api/deps.py" \
-  | nomatch_ok grep -v -e "^apps/api/src/api/routes/jobs.py:242:" -e "^apps/api/src/api/routes/jobs.py:291:")"
+  | nomatch_ok grep -v -e "^apps/api/src/api/routes/jobs.py:242:" -e "^apps/api/src/api/routes/jobs.py:291:" \
+      -e '^apps/api/src/services/workspaces\.py:[0-9]*:    if minting_key is None or "\*" in minting_key\.permissions:$' \
+      -e '^apps/api/src/services/workspaces\.py:[0-9]*:    return set(permissions) - set(minting_key\.permissions)$')"
 report CONV-AUTH-03 "api_key permission check outside apps/api/src/api/deps.py" "$OUT"
 
 echo "==> CONV-EVT-02: subjects are Subjects.* constants, not string literals"

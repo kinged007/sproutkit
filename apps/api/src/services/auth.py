@@ -424,12 +424,11 @@ class AuthService:
         if not settings.auth_password_enabled:
             raise AuthError("password login is disabled", code="password_login_disabled")
         user = await self.get_by_email(email)
-        if user is None or user.password_hash is None:
-            raise AuthError("invalid credentials", code="credentials_invalid")
-        valid = await PasswordHasher.verify_async(password, user.password_hash)
+        password_hash = user.password_hash if user else None
+        valid = await PasswordHasher.verify_async(password, password_hash)
         if check_limit is not None:
             check_limit()
-        if not valid:
+        if user is None or not valid:
             raise AuthError("invalid credentials", code="credentials_invalid")
         if not user.is_active:
             raise AuthError("account is disabled", code="account_inactive")

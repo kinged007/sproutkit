@@ -8,6 +8,7 @@ from src.jobs.registry import JobSpec, job_registry
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     login,
     register_user,
     run_job_via_scheduler,
@@ -111,7 +112,7 @@ async def invite_and_accept(client, owner_headers, owner_ws, roles, role_name, e
     member = await register_user(client, email)
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member),
     )
     return member

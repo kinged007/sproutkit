@@ -21,6 +21,7 @@ from tests.bus_doubles import RecordingBus
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
     wait_for_audit_action,
     ws_headers,
@@ -64,7 +65,7 @@ async def _invite(client, owner_tokens, ws_id: str, email: str, role_id: str) ->
         headers=ws_headers(owner_tokens, ws_id),
     )
     assert resp.status_code == 201, resp.text
-    return resp.json()["token"]
+    return await invitation_token(resp.json()["id"])
 
 
 async def _accept(client, token: str, tokens) -> None:

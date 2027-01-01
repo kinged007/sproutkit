@@ -153,6 +153,7 @@ Used when an error is raised without a specific code.
 | `password_owner_protected` | The workspace owner's password cannot be changed here. |
 | `password_required` | The password is required. |
 | `password_self_not_allowed` | Change your own password from the account page. |
+| `password_shared_account` | The account belongs to other workspaces, so its password cannot be set from one of them. |
 | `password_superuser_protected` | A superuser's password cannot be changed here. |
 | `permission_key_only` | API-key-only permissions cannot be put on a role. |
 | `permission_missing` | The caller's role or key lacks the required permission. |
@@ -171,6 +172,7 @@ Used when an error is raised without a specific code.
 | `refresh_token_missing` | No refresh token was sent. |
 | `registration_disabled` | Registration is turned off. |
 | `role_name_blank` | The role name is empty. |
+| `role_name_reserved` | The caller may not give or remove this role name (`owner`/`admin`: owner only; auto-join names: owner or admin). |
 | `role_name_taken` | A role with this name exists. |
 | `role_not_found` | The role does not exist in this workspace. |
 | `role_owner_immutable` | The owner role cannot be changed. |
@@ -216,6 +218,7 @@ Used when an error is raised without a specific code.
 | `workspace_conflict` | Workspace request conflicts with current state (generic). |
 | `workspace_error` | Workspace request refused (generic). |
 | `workspace_forbidden` | Workspace action not allowed (generic). |
+| `workspace_header_mismatch` | `X-Workspace-ID` names a different workspace than the path. |
 | `workspace_header_required` | The `X-Workspace-ID` header is missing. |
 | `workspace_manager_required` | Only an owner or admin can do this. |
 | `workspace_name_blank` | The workspace name is empty. |

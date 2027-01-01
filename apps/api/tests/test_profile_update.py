@@ -14,6 +14,7 @@ from src.core.permissions import ALL_PERMISSIONS, PROFILE_UPDATE, permissions_fo
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     login,
     register_user,
     ws_headers,
@@ -55,7 +56,7 @@ async def _add_member(client, owner_tokens, ws, email: str, role_name: str) -> d
     user = await register_user(client, email)
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(user),
     )
     return {**user, "id": await _user_id(client, user)}
@@ -905,3 +906,37 @@ async def test_twin_route_writes_live_registered_throwaway_type(
 
     own = await client.get("/api/v1/notifications/preferences", headers=auth_headers(target))
     assert own.json()["channels"]["zz_throwaway_2013_twin"] == "email"
+
+
+def _spellings(user_id: str) -> list[str]:
+    """Other texts that name the same UUID."""
+    bare = user_id.replace("-", "")
+    return [user_id.upper(), bare, f"urn:uuid:{user_id}", "{" + user_id + "}"]
+
+
+async def test_own_account_guards_ignore_how_the_id_is_written(app_client):
+    client = app_client
+    tokens = await register_user(client, "self@f2.com")
+    ws = await create_workspace(client, tokens)
+    me = (await client.get("/api/v1/auth/me", headers=auth_headers(tokens))).json()
+    session = ws_headers(tokens, ws["id"])
+    key = await client.post(
+        "/api/v1/api-keys",
+        json={"name": "k", "permissions": [PROFILE_UPDATE]},
+        headers=session,
+    )
+    assert key.status_code == 201, key.text
+    keyed = {"Authorization": f"Bearer {key.json()['key']}", "X-Workspace-ID": ws["id"]}
+
+    for user_id in _spellings(me["id"]):
+        for headers in (session, keyed):
+            password = await client.post(
+                f"/api/v1/users/{user_id}/password",
+                json={"new_password": "TakenOver123!"},
+                headers=headers,
+            )
+            assert password.status_code == 403, f"{user_id}: {password.text}"
+            assert password.json()["code"] == "password_self_not_allowed"
+            revoke = await client.delete(f"/api/v1/users/{user_id}/sessions", headers=headers)
+            assert revoke.status_code == 400, f"{user_id}: {revoke.text}"
+            assert revoke.json()["code"] == "session_self_not_allowed"

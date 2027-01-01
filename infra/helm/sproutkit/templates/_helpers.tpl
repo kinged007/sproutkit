@@ -15,6 +15,14 @@
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* Fails on a missing value or a placeholder. Takes (list name value). */}}
+{{- define "sproutkit.requireSecret" -}}
+{{- $value := index . 1 | default "" | toString | trim -}}
+{{- if or (not $value) (contains "change-me" (lower $value)) -}}
+{{- fail (printf "set %s to a random value; it is empty or a placeholder" (index . 0)) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* databaseUrl and natsUrl, or the instances this chart deploys. */}}
 {{- define "sproutkit.databaseUrl" -}}
 {{- if .Values.databaseUrl -}}

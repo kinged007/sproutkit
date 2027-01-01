@@ -25,7 +25,7 @@ class WebhookDispatcher:
         self._tick_seconds = max(1.0, tick_seconds)
         self._secret_store = secret_store
         self._tasks: list[asyncio.Task] = []
-        self._busy: set[str] = set()
+        self.busy: dict[str, str] = {}
 
     def _store(self):
         if self._secret_store is not None:
@@ -74,7 +74,7 @@ class WebhookDispatcher:
             attempted = 0
             try:
                 async with SessionFactory() as session:
-                    attempted = await dispatch_due(session, store, busy=self._busy)
+                    attempted = await dispatch_due(session, store, busy=self.busy)
             except Exception:
                 logger.exception("webhook dispatcher tick failed")
 

@@ -119,6 +119,16 @@ def _account_limit_key(email: str | None = None) -> str:
     return f"account:{(email or '').lower()}"
 
 
+def _spend_code_attempt(key: str) -> None:
+    """Charge a 2FA code attempt before it is verified; success resets the key.
+
+    There is no await between the two calls, so requests made at the same time
+    cannot exceed the budget.
+    """
+    get_auth_limiter().check(key)
+    get_auth_limiter().fail(key)
+
+
 async def _maybe_join_single_workspace(db: AsyncSession, container, user) -> None:
     if not settings.single_workspace:
         return
@@ -186,7 +196,7 @@ async def register(
             status.HTTP_403_FORBIDDEN, "registration is disabled", code="registration_disabled"
         )
     # IP-wide mail backstop (#1346): 429 before any DB write; only the
-    # verification send below spends it, so a 409 duplicate spends nothing.
+    # verification send below spends it, so a 409 duplicate spends none of it.
     mail_key = _mail_limit_key(request)
     get_mail_limiter().check(mail_key)
     # The verification mail needs a cap no per-(IP, email) key can dodge
@@ -195,6 +205,9 @@ async def register(
     # limiter's (IP, email) budget.
     register_key = _limit_key(request)
     get_register_limiter().check(register_key)
+    # Spent before the password is hashed, with no await after the check: a
+    # duplicate costs the same work, and requests made at once share the budget.
+    get_register_limiter().fail(register_key)
     try:
         user = await service.register(
             email=body.email,
@@ -219,10 +232,6 @@ async def register(
     # The send (or its attempt) is the metered event for the IP-wide mail
     # backstop (#1346).
     get_mail_limiter().fail(mail_key)
-    # Every send spends one unit of the register limiter's budget, which the
-    # window caps: like forgot-password there is no success reset, because the
-    # send (or its attempt) is the metered event, not a failure.
-    get_register_limiter().fail(register_key)
     if browser_flow(request, body):
         set_refresh_cookie(response, pair.refresh_token, request=request)
         return TokenResponse(
@@ -531,6 +540,7 @@ async def change_password(
                 "two-factor code required",
                 code="two_factor_code_required",
             )
+        _spend_code_attempt(key)
         try:
             ok = await TwoFactorService(db, container.cipher, container.bus).verify_login_code(
                 user, code=body.code
@@ -538,7 +548,6 @@ async def change_password(
         except TwoFactorError as exc:
             raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
         if not ok:
-            get_auth_limiter().fail(key)
             raise ApiError(
                 status.HTTP_400_BAD_REQUEST, "invalid code", code="two_factor_code_invalid"
             )
@@ -587,6 +596,7 @@ async def set_password(
                 "two-factor code required",
                 code="two_factor_code_required",
             )
+        _spend_code_attempt(key)
         try:
             ok = await TwoFactorService(db, container.cipher, container.bus).verify_login_code(
                 current, code=body.code
@@ -594,7 +604,6 @@ async def set_password(
         except TwoFactorError as exc:
             raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
         if not ok:
-            get_auth_limiter().fail(key)
             raise ApiError(
                 status.HTTP_400_BAD_REQUEST, "invalid code", code="two_factor_code_invalid"
             )
@@ -721,12 +730,12 @@ async def totp_login(
     user = await AuthService(db, container.bus).get_user(user_id)
     if user is None or not user.is_active:
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "account is disabled", code="account_inactive")
+    _spend_code_attempt(key)
     try:
         ok = await svc.verify_login_code(user, code=body.code)
     except TwoFactorError as exc:
         raise api_error(status.HTTP_401_UNAUTHORIZED, exc) from None
     if not ok:
-        get_auth_limiter().fail(key)
         raise ApiError(status.HTTP_401_UNAUTHORIZED, "invalid code", code="two_factor_code_invalid")
     get_auth_limiter().reset(key)
     try:

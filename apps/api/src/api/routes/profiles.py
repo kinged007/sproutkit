@@ -37,7 +37,7 @@ from src.services.serializers import (
     session_to_dict,
     strip_private_custom_data,
 )
-from src.services.workspaces import WorkspaceService
+from src.services.workspaces import WorkspaceForbidden, WorkspaceService
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ async def get_user_profile(
     service = ProfileService(db, container.bus)
     # The delegated branch swallows a refusal, so validate here: a malformed id
     # must 404 before the projection query binds it.
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     if user_id != principal.user.id and await can_target_profile_update(
         user_id, response, db, principal, workspace_id
     ):
@@ -299,13 +299,21 @@ async def set_user_password(
 
     Self, the workspace owner and superusers are refused: overwriting their
     password is account takeover, not profile editing, and their own settings
-    already cover it with a proof the caller holds (current password / 2FA).
+    already cover it with a proof the caller holds (current password / 2FA). A
+    caller may only set the password of a member who holds nothing they lack.
     """
     if target_id == principal.user.id:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "use /auth/change-password for your own password",
             code="password_self_not_allowed",
+        )
+    # The password signs in as the target, with more than any key holds.
+    if principal.api_key is not None:
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "api keys cannot perform this action",
+            code="api_key_not_allowed",
         )
     target = await db.get(User, target_id)
     if target is None:
@@ -325,6 +333,13 @@ async def set_user_password(
             "cannot change the workspace owner's password",
             code="password_owner_protected",
         )
+    if not principal.is_deployment_admin:
+        try:
+            await WorkspaceService(db).require_can_set_password(
+                workspace_id, target_id, actor=principal.user
+            )
+        except WorkspaceForbidden as exc:
+            raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     await AuthService(db, container.bus).change_password(
         target,
         body.new_password,
@@ -360,7 +375,7 @@ async def export_user_data(
     container=Depends(get_container),
 ):
     service = ProfileService(db, container.bus)
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     bundle = await service.export_bundle(user_id)
     import json
 

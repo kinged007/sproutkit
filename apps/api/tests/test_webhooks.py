@@ -21,6 +21,7 @@ from src.models.webhook import WebhookDelivery, WebhookDeliveryStatus
 from src.services.webhook_dispatcher import WebhookDispatcher
 from src.services.webhooks import (
     MAX_ATTEMPTS,
+    MAX_SENDS_PER_WORKSPACE,
     WebhookService,
     deliver_once,
     dispatch_due,
@@ -29,7 +30,7 @@ from src.services.webhooks import (
     sign_payload,
     verify_signature,
 )
-from tests.conftest import create_workspace, login, register_user, ws_headers
+from tests.conftest import create_workspace, invitation_token, login, register_user, ws_headers
 
 
 def test_sign_verify_round_trip():
@@ -212,7 +213,7 @@ async def test_transfer_produces_two_paired_role_changed_deliveries(app_client):
     )
     assert resp.status_code == 201, resp.text
     resp = await app_client.post(
-        f"/api/v1/invitations/accept?token={resp.json()['token']}",
+        f"/api/v1/invitations/accept?token={await invitation_token(resp.json()['id'])}",
         headers={"Authorization": f"Bearer {heir['access_token']}"},
     )
     assert resp.status_code == 200, resp.text
@@ -687,7 +688,7 @@ async def test_slow_receiver_holds_up_only_its_own_deliveries(app):
             session.add_all([_delivery(sub.id, workspace_id) for _ in range(2)])
         await session.commit()
 
-        busy: set[str] = set()
+        busy: dict[str, str] = {}
 
         async def dispatch() -> int:
             async with SessionFactory() as own:
@@ -700,9 +701,111 @@ async def test_slow_receiver_holds_up_only_its_own_deliveries(app):
             assert calls == {"slow.example.com": 1, "fast.example.com": 2}
             release.set()
             assert await slow == 2
-        assert busy == set()
+        assert busy == {}
     finally:
         await session.close()
+
+
+async def test_one_workspace_cannot_occupy_every_pass(app):
+    slow, other = str(uuid.uuid4()), str(uuid.uuid4())
+    started, release = [], asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "slow.example.com":
+            started.append(request)
+            await release.wait()
+        return httpx.Response(200)
+
+    session, service = await _service(app)
+    try:
+        for _ in range(MAX_SENDS_PER_WORKSPACE + 2):
+            sub, _secret = await service.create_subscription(
+                slow, url="https://slow.example.com/hook", events=["member.joined"]
+            )
+            session.add(_delivery(sub.id, slow))
+        await session.commit()
+        fast, _secret = await service.create_subscription(
+            other, url="https://fast.example.com/hook", events=["member.joined"]
+        )
+        session.add(_delivery(fast.id, other))
+        await session.commit()
+
+        busy: dict[str, str] = {}
+
+        async def dispatch() -> int:
+            async with SessionFactory() as own:
+                # A batch smaller than the slow workspace's backlog.
+                return await dispatch_due(own, service._secrets, client=client, busy=busy, limit=4)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            blocked = []
+            for n in range(MAX_SENDS_PER_WORKSPACE):
+                blocked.append(asyncio.create_task(dispatch()))
+                async with asyncio.timeout(5):
+                    while len(started) <= n:  # noqa: ASYNC110
+                        await asyncio.sleep(0.005)
+            assert await asyncio.wait_for(dispatch(), timeout=5) == 1
+            assert len(started) == MAX_SENDS_PER_WORKSPACE
+            release.set()
+            await asyncio.gather(*blocked)
+        assert busy == {}
+    finally:
+        await session.close()
+
+
+async def test_redeliver_attempts_only_the_requested_delivery(app, app_client, monkeypatch):
+    sent: list[str] = []
+
+    async def record(delivery, *args, **kwargs):
+        sent.append(delivery.id)
+        return True, 200, None
+
+    monkeypatch.setattr("src.services.webhooks.deliver_once", record)
+    await register_user(app_client, email="redeliver@example.com")
+    tokens = await login(app_client, email="redeliver@example.com")
+    workspace_id = (await create_workspace(app_client, tokens, name="Redeliver"))["id"]
+
+    session, service = await _service(app)
+    try:
+        other, _ = await service.create_subscription(
+            str(uuid.uuid4()), url="https://example.com/other", events=["member.joined"]
+        )
+        own, _ = await service.create_subscription(
+            workspace_id, url="https://example.com/own", events=["member.joined"]
+        )
+        waiting = _delivery(other.id, other.workspace_id)
+        waiting.next_retry_at = now_utc() - timedelta(hours=1)
+        target = _delivery(own.id, workspace_id)
+        session.add_all([waiting, target])
+        await session.commit()
+        target_id = target.id
+    finally:
+        await session.close()
+
+    async def redeliver() -> dict:
+        resp = await app_client.post(
+            f"/api/v1/webhooks/deliveries/{target_id}/redeliver",
+            headers=ws_headers(tokens, workspace_id),
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    # At a limit, the request leaves the delivery to the dispatcher loops.
+    busy = app.state.webhook_dispatcher.busy
+    for full in (
+        {own.id: workspace_id},
+        {str(uuid.uuid4()): workspace_id for _ in range(MAX_SENDS_PER_WORKSPACE)},
+    ):
+        busy.update(full)
+        try:
+            assert (await redeliver())["status"] == WebhookDeliveryStatus.PENDING
+        finally:
+            busy.clear()
+        assert sent == []
+
+    assert (await redeliver())["status"] == WebhookDeliveryStatus.SUCCESS
+    assert sent == [target_id]
+    assert busy == {}
 
 
 async def test_deliver_once_limits_the_whole_attempt(monkeypatch):

@@ -12,6 +12,7 @@ from src.models.core import Notification
 from src.services.search_export import CSV_RESOURCES
 from tests.conftest import (
     create_workspace,
+    invitation_token,
     register_user,
     wait_for_audit_action,
     ws_headers,
@@ -98,7 +99,7 @@ async def _setup(app_client, other_first_name="Test", other_last_name="User"):
     ).json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite_tm["token"]},
+        params={"token": await invitation_token(invite_tm["id"])},
         headers=_ah(other_tokens),
     )
     conv_resp = await client.post(
@@ -158,7 +159,7 @@ async def test_search_restricted_to_participant_conversations(app_client):
     ).json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=_ah2(third_tokens),
     )
     h3 = ws_headers(third_tokens, ws["id"])
@@ -185,7 +186,7 @@ async def test_search_hides_jobs_without_jobs_view(app_client):
     ).json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=_ah_jobs(viewer_tokens),
     )
     from tests.conftest import ws_headers as _wh_jobs
@@ -620,7 +621,7 @@ async def test_search_export_permission_check_ignores_suspended_member(app_clien
     assert admin_invite.status_code == 201, admin_invite.text
     joined = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": admin_invite.json()["token"]},
+        params={"token": await invitation_token(admin_invite.json()["id"])},
         headers=auth_headers(admin_tokens),
     )
     assert joined.status_code == 200, joined.text
@@ -660,7 +661,7 @@ async def test_export_requires_audit_read(app_client):
     ).json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=_ah3(viewer_tokens),
     )
     from tests.conftest import ws_headers as _wh

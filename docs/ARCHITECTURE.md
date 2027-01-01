@@ -95,7 +95,8 @@ erDiagram
 - **Role / WorkspaceMember** — first-class roles hold a permission set
   (`<resource>:<action>` strings); members map users to a role in a workspace.
   Default system roles: `owner` (everything), `admin`, `editor`, `viewer`.
-- **Invitation** — email-based invites with a token, status
+- **Invitation** — email-based invites with a token (given only to the invited address: by mail, or to
+  its verified account), status
   (`pending|accepted|declined|revoked|expired`) and expiry; accepting creates
   the membership (and the user if unregistered).
 - **ApiKey** — per-user machine credentials with assignable permissions
@@ -162,6 +163,22 @@ left in it; the counter resets on the first request of a new month and
 The rollover, the quota test and the increment are one `UPDATE` and
 `authenticate` takes the row lock, so concurrent requests on one key cannot
 over-grant the budget.
+
+API key grants: a key never grants a permission it does not hold, whatever its
+creator's role. This covers role create and edit, member role change and
+reactivation, invitations and new keys. A role named `owner` or `admin` counts
+as holding the default admin permissions, because its holders may assign roles.
+A key cannot rename a role or set another member's password.
+
+The manager checks match on the role name, so only the workspace owner can give a
+role the name `owner` or `admin`, or rename the `admin` role to something else.
+Single-workspace mode picks a newcomer's role by name, so there only an owner or admin can
+rename a role to or from `viewer`, `editor` or `SINGLE_WORKSPACE_DEFAULT_ROLE`.
+
+Setting another member's password signs in as them, so the caller's role must hold
+every permission the target's role holds. An account that belongs to, or is invited to,
+another workspace is refused, because the password opens all of them. Deployment admins are
+exempt from both rules.
 
 Browser session storage model: the refresh token is never JS-readable (HttpOnly cookie, path `/api/v1/auth`); the 15-min access JWT lives in frontend memory only (nothing persists, so boot attempts one silent `POST /auth/refresh` on every boot — via the shared `ensureSession()` single-flight used by both `authProvider.check()` and the dataProvider 401 retry — to restore the session after reload; no storage marker gates the attempt, and a missing refresh cookie yields an unauthenticated response that leads to sign-in). Cookie refresh/logout require the `X-Requested-With: XMLHttpRequest` header plus an allowlisted `Origin`/`Referer` (CSRF mitigation); non-browser JSON clients are unaffected. Future session endpoints (OAuth/2FA variants) must reuse `src/core/security/cookies.py` rather than reimplementing flags.
 
@@ -255,7 +272,7 @@ Durable subjects (persisted; each handler receives every event once, load-balanc
 | `workspaces.member.role_changed` | publish `notifications.requested` for the member whose role changed; an ownership transfer emits one event per user whose role actually changed (new owner promotion + previous owner demotion), against a single `workspace.ownership_transferred` audit record (see `docs/WEBHOOKS.md`) |
 | `workspaces.member.removed` | publish `notifications.requested` for the removed member |
 | `notifications.requested` | deliver the request per recipient (channel preference, row, immediate email); distinct from the transient `notifications.created` fan-out below |
-| `workspaces.invitation.created` | email unregistered invitees; a failed send is audited (`invitation.email_failed`) |
+| `workspaces.invitation.created` | email invitees without a verified account; a failed send is audited (`invitation.email_failed`) |
 | `workspaces.created` | create the new workspace's scheduled job definitions |
 | `audit.entry.created` | persist an AuditLogEntry row |
 | `apikeys.created` / `apikeys.updated` / `apikeys.revoked` | security/monitoring hook (TODO) |

@@ -11,7 +11,7 @@ intact for two unrelated reasons:
   finished: the 2FA challenge on POST /auth/login.
 - Because that branch never charges: /auth/2fa/login's 401s raised before
   `check` (challenge-token guessing is unthrottled by this limiter) and by
-  `verify_login_code`, where only a rejected code charges, on `ip:<user_id>`
+  `verify_login_code`, where every code attempt charges (success resets), on `ip:<user_id>`
   rather than on login's `ip:<email>`, and `auth.py`'s account-disabled 401
   after `check`. Every OAuth route likewise calls `check`. The OAuth callback
   charges its failed callbacks (every login-failure redirect) with `fail` on

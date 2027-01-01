@@ -9,6 +9,7 @@ from src.models.api_key import ApiKey
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
     ws_headers,
 )
@@ -121,7 +122,7 @@ async def test_api_key_cannot_escalate_beyond_creator_permissions(app_client):
     invite = invite.json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member),
     )
 
@@ -243,7 +244,7 @@ async def test_api_key_management_requires_permissions(app_client):
     invite = invite.json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(guest),
     )
 
@@ -278,7 +279,7 @@ async def test_viewer_can_manage_their_own_api_keys(app_client):
     )
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(guest),
     )
     guest_headers = ws_headers(guest, ws["id"])
@@ -326,7 +327,7 @@ async def test_effective_permissions_matches_role(app_client):
     invite = invite.json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member),
     )
 

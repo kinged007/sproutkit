@@ -339,7 +339,13 @@ async def redeliver(
     # Best-effort immediate attempt so the caller sees progress without
     # waiting for the next dispatch tick; failures stay pending for retry.
     try:
-        await dispatch_due(db, container.secret_store, limit=1)
+        # Shares the loops' map, so the send limits hold here too.
+        await dispatch_due(
+            db,
+            container.secret_store,
+            busy=request.app.state.webhook_dispatcher.busy,
+            delivery_id=delivery.id,
+        )
         await db.refresh(delivery)
     except Exception:
         logger.exception("immediate redelivery attempt failed for %s", delivery_id)

@@ -43,7 +43,8 @@ _INVITATION_SORTABLE = {"created_at", "status", "expires_at"}
 _INVITATION_DEFAULT_ORDER = (Invitation.created_at.desc(), Invitation.id.desc())
 
 
-def _invite_dict(i: Invitation) -> dict:
+def _invite_dict(i: Invitation, *, token: str | None = None) -> dict:
+    """`token` accepts the invitation: only the invited address may be given it."""
     expired = (
         i.status == "pending" and i.expires_at is not None and ensure_utc(i.expires_at) < now_utc()
     )
@@ -53,7 +54,7 @@ def _invite_dict(i: Invitation) -> dict:
         "email": i.email,
         "role_id": i.role_id,
         "invited_by_user_id": i.invited_by_user_id,
-        "token": i.token,
+        "token": token,
         "status": i.status,
         "expires_at": iso_or_none(i.expires_at),
         "accepted_at": iso_or_none(i.accepted_at),
@@ -94,6 +95,7 @@ async def create_invitation(
     request: Request,
     workspace_id: str = Depends(get_current_workspace_id),
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     _=Depends(require_permission(MEMBER_CREATE)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
@@ -110,7 +112,9 @@ async def create_invitation(
             code="role_not_found",
         )
     try:
-        await service.require_can_invite_to(workspace_id, role, actor=user)
+        await service.require_can_invite_to(
+            workspace_id, role, actor=user, minting_key=principal.api_key
+        )
         invite = await service.create_invitation(
             workspace=workspace,
             email=body.email,
@@ -195,7 +199,8 @@ async def my_invitations(
         rows = [(i, w, u) for i, w, u in rows if i.workspace_id == workspace_id]
     return [
         {
-            **_invite_dict(i),
+            # An unverified account has not shown that the address is its own.
+            **_invite_dict(i, token=i.token if user.email_verified_at else None),
             "workspace_name": w.name,
             "invited_by_name": u.display_name,
         }

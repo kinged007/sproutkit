@@ -47,11 +47,11 @@ export function PendingInvitationsCard() {
   const { mutate: action } = useCustomMutation();
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const accept = (inv: Invitation) => {
+  const accept = (inv: Invitation, token: string) => {
     setBusyId(inv.id);
     action(
       {
-        url: `invitations/accept?token=${encodeURIComponent(inv.token)}`,
+        url: `invitations/accept?token=${encodeURIComponent(token)}`,
         method: "post",
         values: {},
       },
@@ -100,13 +100,19 @@ export function PendingInvitationsCard() {
                 {inv.expires_at ? ` — expires ${formatDate(inv.expires_at)}` : ""}
               </p>
             </div>
-            <Button
-              size="sm"
-              disabled={busyId === inv.id}
-              onClick={() => accept(inv)}
-            >
-              Accept
-            </Button>
+            {inv.token ? (
+              <Button
+                size="sm"
+                disabled={busyId === inv.id}
+                onClick={() => accept(inv, inv.token!)}
+              >
+                Accept
+              </Button>
+            ) : (
+              <span className="text-muted-foreground text-xs">
+                Use the link in the invitation email.
+              </span>
+            )}
           </div>
         ))}
       </CardContent>

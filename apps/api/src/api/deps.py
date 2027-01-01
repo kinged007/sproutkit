@@ -35,12 +35,12 @@ def get_container(request: Request):
 
 def uuid_or_404(value: str, label: str) -> str:
     # StringUUID's bind processor raises ValueError (-> 500) on a malformed id,
-    # so validate before it reaches the query.
+    # so validate before it reaches the query. Compare the returned form only: one
+    # UUID can be written in several ways.
     try:
-        uuid.UUID(value)
+        return str(uuid.UUID(value))
     except ValueError:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"{label} not found", code="not_found") from None
-    return value
 
 
 @dataclass
@@ -228,7 +228,16 @@ async def resolve_or_deny[T](
     return record
 
 
+def _names_workspace(path_id: str, workspace_id: UUID) -> bool:
+    try:
+        return uuid.UUID(path_id) == workspace_id
+    except ValueError:
+        # Names no workspace at all; the route's own validation answers it.
+        return True
+
+
 async def get_current_workspace_id(
+    request: Request,
     x_workspace_id: Annotated[UUID | None, Header(alias="X-Workspace-ID")] = None,
 ) -> str:
     """Required X-Workspace-ID header, canonicalised to str.
@@ -243,6 +252,14 @@ async def get_current_workspace_id(
             status.HTTP_400_BAD_REQUEST,
             "X-Workspace-ID header is required",
             code="workspace_header_required",
+        )
+    # Permissions are checked in this workspace, so a path naming another one is refused.
+    path_id = request.path_params.get("workspace_id")
+    if path_id is not None and not _names_workspace(path_id, x_workspace_id):
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "X-Workspace-ID does not match the workspace in the path",
+            code="workspace_header_mismatch",
         )
     return str(x_workspace_id)
 
@@ -484,7 +501,7 @@ async def _target_profile_update(
 ) -> bool:
     """The strict check behind both entry points; raises 403/404 on refusal."""
     # A malformed id can never name a member, so it 404s before any UUID bind.
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     # Self needs a session: an API key resolves to its creator, so "self" would
     # hand any key its creator's profile, preferences and session list.
     is_self = principal.api_key is None and principal.user.id == user_id
@@ -528,7 +545,7 @@ async def require_target_profile_update(
     never confirms whether a user exists outside the caller's workspace.
     """
     await _target_profile_update(user_id, response, db, principal, workspace_id)
-    return user_id
+    return uuid_or_404(user_id, "user")
 
 
 async def require_existing_workspace(

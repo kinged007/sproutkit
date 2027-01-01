@@ -8,8 +8,13 @@ limiter's (IP, email) budget.
 
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
+
 from httpx import ASGITransport, AsyncClient
 
+from src.core.security.password import PasswordHasher
+from src.core.security.ratelimit import get_register_limiter
 from src.settings import settings
 
 
@@ -54,9 +59,9 @@ async def test_register_meters_mail_per_ip(app_client, monkeypatch):
 
 
 async def test_register_failed_attempts_do_not_spend_budget(app_client, monkeypatch):
-    """#1343: only sends meter — 422 validation and 409 duplicates stay free."""
+    """422 validation stays free; a 409 duplicate costs a hash, so it spends."""
     sent = _capture_sends(monkeypatch)
-    monkeypatch.setattr(settings, "auth_register_rate_limit_max_attempts", 2)
+    monkeypatch.setattr(settings, "auth_register_rate_limit_max_attempts", 3)
 
     resp = await app_client.post(
         "/api/v1/auth/register",
@@ -73,7 +78,7 @@ async def test_register_failed_attempts_do_not_spend_budget(app_client, monkeypa
     second = await app_client.post(
         "/api/v1/auth/register", json=_register_body("meter-b@example.com")
     )
-    assert second.status_code == 201, second.text  # the 409 spent nothing
+    assert second.status_code == 201, second.text
 
     resp = await app_client.post(
         "/api/v1/auth/register", json=_register_body("meter-c@example.com")
@@ -177,3 +182,26 @@ async def test_register_disabled_403_and_auth_budget_are_free(app_client, monkey
     assert resp.status_code == 201, resp.text
     assert len(sent) == 4  # two registrations, two forgot-password sends —
     # the register window was never consulted for the forgot sends.
+
+
+async def test_duplicate_registrations_are_bounded(app_client, monkeypatch):
+    """Each attempt hashes a password, so each one spends budget, also when they overlap."""
+    _capture_sends(monkeypatch)
+    await app_client.post("/api/v1/auth/register", json=_register_body("taken@example.com"))
+    get_register_limiter().clear()
+    hashed = []
+    hash_password = PasswordHasher.hash
+
+    def recording_hash(password: str) -> str:
+        hashed.append(password)
+        return hash_password(password)
+
+    monkeypatch.setattr(PasswordHasher, "hash", staticmethod(recording_hash))
+    responses = await asyncio.gather(
+        *(
+            app_client.post("/api/v1/auth/register", json=_register_body("taken@example.com"))
+            for _ in range(30)
+        )
+    )
+    assert Counter(r.status_code for r in responses) == {409: 10, 429: 20}
+    assert len(hashed) == 10
