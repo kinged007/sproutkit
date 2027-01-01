@@ -170,6 +170,25 @@ async def break_single_workspace_join(client: AsyncClient, email: str = "first@e
     return ws_id
 
 
+async def invitation_token(invitation_id: str) -> str:
+    """The accept token, which only the invited address receives from the API."""
+    from src.db.session import SessionFactory
+    from src.models.core import Invitation
+
+    async with SessionFactory() as session:
+        return (await session.get(Invitation, invitation_id)).token
+
+
+async def verify_email(email: str) -> None:
+    from src.core.dates import now_utc
+    from src.db.session import SessionFactory
+    from src.services.auth import AuthService
+
+    async with SessionFactory() as session:
+        (await AuthService(session).get_by_email(email)).email_verified_at = now_utc()
+        await session.commit()
+
+
 async def create_workspace(client: AsyncClient, tokens: dict, name: str = "Acme Corp") -> dict:
     resp = await client.post(
         "/api/v1/workspaces",

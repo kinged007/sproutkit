@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 
 from src.db.session import SessionFactory
 from src.models.core import Notification
+from tests.conftest import invitation_token, verify_email
 
 
 async def _count_notifications(user_id: str, type: str) -> int:
@@ -145,14 +146,14 @@ async def test_member_joined_notifies_inviter_and_other_members(app_client):
     await _wait_for_count(member_me["id"], "workspace_invitation", 1)
     await _wait_for_count(peer_me["id"], "workspace_invitation", 1)
 
-    await _accept(app_client, member, inv_member["token"])
+    await _accept(app_client, member, await invitation_token(inv_member["id"]))
     # The inviter is notified; the peer is not an active member yet.
     await _wait_for_count(owner_me["id"], "member_joined", 1)
     assert await _count_notifications(peer_me["id"], "member_joined") == 0
     # The joiner is NOT notified about their own join.
     assert await _count_notifications(member_me["id"], "member_joined") == 0
 
-    await _accept(app_client, peer, inv_peer["token"])
+    await _accept(app_client, peer, await invitation_token(inv_peer["id"]))
     # Now the other active members (owner + member) are notified of peer's join.
     await _wait_for_count(owner_me["id"], "member_joined", 2)
     await _wait_for_count(member_me["id"], "member_joined", 1)
@@ -169,7 +170,7 @@ async def test_member_role_changed_notifies_the_member(app_client):
     roles = await _roles_by_name(app_client, owner, ws["id"])
 
     invite = await _invite(app_client, owner, ws["id"], roles["editor"], "member@wf2.com")
-    await _accept(app_client, member, invite["token"])
+    await _accept(app_client, member, await invitation_token(invite["id"]))
     await _wait_for_count(member_me["id"], "workspace_invitation", 1)
 
     members = await _members(app_client, owner, ws["id"])
@@ -213,7 +214,7 @@ async def test_admin_demoting_themselves_reads_neutrally(app_client):
     roles = await _roles_by_name(app_client, owner, ws["id"])
 
     invite = await _invite(app_client, owner, ws["id"], roles["admin"], "admin@wf-self.com")
-    await _accept(app_client, admin, invite["token"])
+    await _accept(app_client, admin, await invitation_token(invite["id"]))
 
     admin_row = next(
         m for m in await _members(app_client, owner, ws["id"]) if m["email"] == "admin@wf-self.com"
@@ -245,7 +246,7 @@ async def test_transfer_ownership_notifies_both_users(app_client):
     roles = await _roles_by_name(app_client, owner, ws["id"])
 
     invite = await _invite(app_client, owner, ws["id"], roles["admin"], "heir@wf-transfer.com")
-    await _accept(app_client, heir, invite["token"])
+    await _accept(app_client, heir, await invitation_token(invite["id"]))
 
     heir_row = next(
         m
@@ -413,7 +414,7 @@ async def test_member_removed_notifies_the_removed_member(app_client):
     roles = await _roles_by_name(app_client, owner, ws["id"])
 
     invite = await _invite(app_client, owner, ws["id"], roles["editor"], "member@wf3.com")
-    await _accept(app_client, member, invite["token"])
+    await _accept(app_client, member, await invitation_token(invite["id"]))
 
     members = await _members(app_client, owner, ws["id"])
     member_row = next(m for m in members if m["email"] == "member@wf3.com")
@@ -464,11 +465,12 @@ async def test_unregistered_invite_emails_accept_link(app_client, monkeypatch):
     assert await _wait_for(lambda: len(_sent_to(captured, "stranger@wf5.com")) == 1), (
         "no accept-link email for stranger@wf5.com"
     )
-    link = f"/invitations/accept?token={invite['token']}"
+    link = f"/invitations/accept?token={await invitation_token(invite['id'])}"
     assert link in _sent_to(captured, "stranger@wf5.com")[0].text_body
     assert link in _sent_to(captured, "stranger@wf5.com")[0].html_body
 
     member = await register_user(app_client, "member@wf5.com")
+    await verify_email("member@wf5.com")
     member_me = await _me(app_client, member)
     captured.clear()  # drop the registration verification email
     member_invite = await _invite(app_client, owner, ws["id"], roles["editor"], "member@wf5.com")
@@ -490,10 +492,11 @@ async def test_unregistered_invite_emails_accept_link(app_client, monkeypatch):
     # consumer (`src/events/inprocess.py` `subscribe`/`_consume`); NATS, a
     # wildcard subscriber, or a second subscription would break it.
     follow_up = await _invite(app_client, owner, ws["id"], roles["editor"], "stranger2@wf5.com")
-    assert await _wait_for(lambda: invitation_emails("stranger2@wf5.com", follow_up["token"])), (
+    follow_up_token = await invitation_token(follow_up["id"])
+    assert await _wait_for(lambda: invitation_emails("stranger2@wf5.com", follow_up_token)), (
         "no barrier email for stranger2@wf5.com"
     )
-    assert invitation_emails("member@wf5.com", member_invite["token"]) == []
+    assert invitation_emails("member@wf5.com", await invitation_token(member_invite["id"])) == []
 
 
 async def test_unregistered_invite_emits_no_in_app_notification(app_client, monkeypatch):
@@ -520,7 +523,7 @@ async def test_unregistered_invite_emits_no_in_app_notification(app_client, monk
         "no accept-link email for stranger@wf4.com"
     )
     assert (
-        f"/invitations/accept?token={invite['token']}"
+        f"/invitations/accept?token={await invitation_token(invite['id'])}"
         in _sent_to(captured, "stranger@wf4.com")[0].text_body
     )
 

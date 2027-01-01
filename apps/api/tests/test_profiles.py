@@ -4,7 +4,13 @@ import json
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 
 async def _get_profile(client: AsyncClient, tokens: dict) -> dict:
@@ -280,7 +286,7 @@ async def test_cross_user_allowed_redacted(app_client):
     invite = invite.json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member_tokens),
     )
     # Owner sets private data

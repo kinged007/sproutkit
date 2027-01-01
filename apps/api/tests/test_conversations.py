@@ -10,6 +10,7 @@ from src.models.conversation import Conversation, Message
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
     ws_headers,
 )
@@ -34,7 +35,7 @@ async def _add_member(client, owner_tokens, ws, email: str, role_name: str) -> d
     tokens = await register_user(client, email)
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(tokens),
     )
     return {"tokens": tokens, "id": await _me_id(client, tokens)}

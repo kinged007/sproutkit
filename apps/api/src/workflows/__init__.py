@@ -10,7 +10,7 @@ Registered subscriptions (subject → handler, fanout flag):
     workspaces.member.joined        → notify inviter + other active members
     workspaces.member.role_changed  → notify the member whose role changed
     workspaces.member.removed       → notify the removed member
-    workspaces.invitation.created   → email invite to unregistered recipients
+    workspaces.invitation.created   → email invite to unverified recipients
     workspaces.created              → provisioning/analytics hook (TODO)
     audit.entry.created             → persist AuditLogEntry row
     apikeys.created                 → security/monitoring hook (TODO)
@@ -49,6 +49,7 @@ from src.jobs.executor import execute_run
 from src.models.workspace import ACTIVE_MEMBERSHIP_STATUSES, WorkspaceMember
 from src.realtime.manager import ConnectionManager
 from src.services.audit import AuditService
+from src.services.auth import AuthService
 from src.services.jobs import JobService
 from src.services.notifications import NotificationService
 
@@ -370,17 +371,20 @@ def build_workflows(
             )
 
     async def on_invitation_created(payload: dict, metadata) -> None:
-        """Email unregistered recipients their invite link.
+        """Email the invite link unless the recipient has a verified account.
 
         Delivery failure is not fatal: the invitation row is already committed
         and this handler runs after the response, so a failed send is audited
         (`invitation.email_failed`). `resend` skips a still-pending, unexpired
         invitation, so that audit entry is the signal to revoke and re-invite.
         """
-        if payload.get("is_registered"):
-            return
         email = payload.get("email")
         if not email:
+            return
+        # An unverified account is not given the token by the API, so it gets the mail.
+        async with SessionFactory() as session:
+            account = await AuthService(session).get_by_email(email)
+        if account is not None and account.email_verified_at is not None:
             return
         from src.email.factory import send_email
         from src.email.templates import invitation as invitation_template

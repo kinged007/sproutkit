@@ -23,6 +23,7 @@ from src.services.webhooks import (
     sign_payload,
     verify_signature,
 )
+from tests.conftest import invitation_token
 
 
 def test_sign_verify_round_trip():
@@ -185,7 +186,7 @@ async def test_transfer_produces_two_paired_role_changed_deliveries(app_client):
     )
     assert resp.status_code == 201, resp.text
     resp = await app_client.post(
-        f"/api/v1/invitations/accept?token={resp.json()['token']}",
+        f"/api/v1/invitations/accept?token={await invitation_token(resp.json()['id'])}",
         headers={"Authorization": f"Bearer {heir['access_token']}"},
     )
     assert resp.status_code == 200, resp.text

@@ -33,6 +33,7 @@ from src.services.notifications import NotificationService
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
     ws_headers,
 )
@@ -53,7 +54,7 @@ async def _add_member(client, owner_headers, ws_id, email, role_name):
     assert invite.status_code == 201, invite.text
     resp = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(member),
     )
     assert resp.status_code == 200, resp.text

@@ -84,6 +84,17 @@ the shipped ranges do not contain it, so narrowing leaves the LB untrusted and
 the bug in place. The one conf is baked into the web image (Dockerfile.web), so
 every deployment running that image shares this edit.
 
+## Invitations need email delivery
+
+An invitation token is given only to the invited address: in the invitation email, or in
+`GET /api/v1/invitations/mine` for an account whose email is verified.
+
+- Without SMTP (`EMAIL_DRIVER=console` logs no link) an unverified invitee cannot join.
+- Accounts created through SSO are never marked verified, so they accept from the emailed
+  link.
+- After upgrading from a release that returned tokens to inviters, revoke every pending
+  invitation and send it again.
+
 ## Metrics
 
 `GET /metrics` exposes Prometheus text exposition (no auth, same as

@@ -181,7 +181,8 @@ export type Invitation = {
   email: string;
   role_id: string;
   invited_by_user_id?: string;
-  token: string;
+  /** Null unless the caller's verified address is the invited one. */
+  token: string | null;
   status: InvitationStatus;
   expires_at?: string;
   accepted_at?: string;

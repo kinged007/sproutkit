@@ -1,7 +1,13 @@
 import pytest
 from sqlalchemy import select
 
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 
 async def test_create_and_list_workspace(app_client):
@@ -25,7 +31,7 @@ async def _invite(client, owner_tokens, ws, email: str, role_name: str) -> str:
         headers=ws_headers(owner_tokens, ws["id"]),
     )
     assert created.status_code == 201, created.text
-    return created.json()["token"]
+    return await invitation_token(created.json()["id"])
 
 
 async def test_onboarding_flag_defaults_on_and_toggles(app_client):
@@ -162,7 +168,7 @@ async def test_permission_denied_without_privilege(app_client):
     )
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(other),
     )
 

@@ -23,6 +23,7 @@ from src.models.webhook import WebhookDelivery
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
     ws_headers,
 )
@@ -149,7 +150,7 @@ async def _joined_member(client, owner, ws, email: str) -> dict:
     tokens = await register_user(client, email)
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(tokens),
     )
     assert accepted.status_code == 200, accepted.text

@@ -46,7 +46,8 @@ User ──< WorkspaceMember >── Workspace (slug, name)
 - **Role / WorkspaceMember** — first-class roles hold a permission set
   (`<resource>:<action>` strings); members map users to a role in a workspace.
   Default system roles: `owner` (everything), `admin`, `editor`, `viewer`.
-- **Invitation** — email-based invites with a token, status
+- **Invitation** — email-based invites with a token (given only to the invited address: by mail, or to
+  its verified account), status
   (`pending|accepted|declined|revoked|expired`) and expiry; accepting creates
   the membership (and the user if unregistered).
 - **ApiKey** — per-user machine credentials with assignable permissions
@@ -189,7 +190,7 @@ Durable subjects (persisted; each handler receives every event once, load-balanc
 | `workspaces.member.joined` | notify the inviter + other active members |
 | `workspaces.member.role_changed` | notify the member whose role changed; an ownership transfer emits one event per user whose role actually changed (new owner promotion + previous owner demotion), against a single `workspace.ownership_transferred` audit record (see `docs/WEBHOOKS.md`) |
 | `workspaces.member.removed` | notify the removed member |
-| `workspaces.invitation.created` | email unregistered invitees; a failed send is audited (`invitation.email_failed`) |
+| `workspaces.invitation.created` | email invitees without a verified account; a failed send is audited (`invitation.email_failed`) |
 | `workspaces.created` | provisioning/analytics hook (TODO) |
 | `audit.entry.created` | persist an AuditLogEntry row |
 | `apikeys.created` / `apikeys.revoked` | security/monitoring hook (TODO) |

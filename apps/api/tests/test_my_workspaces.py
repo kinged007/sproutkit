@@ -4,7 +4,13 @@ from sqlalchemy import select
 
 from src.db.session import SessionFactory
 from src.models.workspace import Workspace
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 
 async def test_list_shows_role_and_joined_at(app_client):
@@ -62,7 +68,7 @@ async def test_me_permissions_follow_role_registry_order(app_client):
     assert inv.status_code == 201, inv.text
     acc = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": inv.json()["token"]},
+        params={"token": await invitation_token(inv.json()["id"])},
         headers=auth_headers(member),
     )
     assert acc.status_code == 200, acc.text
@@ -109,7 +115,7 @@ async def test_me_permissions_union_keeps_first_occurrence_across_memberships(ap
         assert inv.status_code == 201, inv.text
         acc = await client.post(
             "/api/v1/invitations/accept",
-            params={"token": inv.json()["token"]},
+            params={"token": await invitation_token(inv.json()["id"])},
             headers=auth_headers(member),
         )
         assert acc.status_code == 200, acc.text
@@ -158,7 +164,7 @@ async def test_leave_removes_membership(app_client):
     assert inv.status_code == 201, inv.text
     acc = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": inv.json()["token"]},
+        params={"token": await invitation_token(inv.json()["id"])},
         headers=auth_headers(member),
     )
     assert acc.status_code == 200, acc.text
