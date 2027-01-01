@@ -260,7 +260,7 @@ async def list_all_audit_logs(
                         AuditLogEntry.id == q,
                         AuditLogEntry.workspace_id == q,
                         AuditLogEntry.actor_user_id == q,
-                        AuditLogEntry.resource_id == q,
+                        AuditLogEntry.resource_id == str(uuid.UUID(q)),
                     )
                 )
             stmt = stmt.where(or_(*clauses))

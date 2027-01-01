@@ -14,6 +14,8 @@ and both are recorded.
 from __future__ import annotations
 
 import logging
+import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
@@ -67,6 +69,9 @@ class AuditService:
         # Upgrade path: one migration adding a unique index over
         # (workspace_id, resource_type, resource_id, action, source_event_id).
         """
+        # Route ids arrive as the caller wrote them; the column holds 36 characters.
+        with suppress(ValueError):
+            resource_id = str(uuid.UUID(resource_id))
         if source_event_id:
             duplicate = await self._find_by_source_event(
                 workspace_id, resource_type, resource_id, action, source_event_id

@@ -17,6 +17,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.core.dates import ensure_utc, now_utc
+from src.db import embedded
 from src.db.base import Base
 from src.db.embedded import _kill_postmaster, embedded_uri
 from src.db.session import SessionFactory
@@ -445,6 +446,10 @@ def postgres_url() -> str:
     scratch = Path(tempfile.mkdtemp(prefix="saas-apikey-recheck-pg-"))
     saved = os.environ.get("EMBEDDED_DB_DIR")
     os.environ["EMBEDDED_DB_DIR"] = str(scratch)
+    # embedded_uri() caches one server per process. Without a reset it would hand back
+    # a server another module stopped, or one that holds data.
+    cached = embedded._started, embedded._handle
+    embedded._started, embedded._handle = False, None
     try:
         url: str | None = None
         try:
@@ -459,6 +464,7 @@ def postgres_url() -> str:
                 _kill_postmaster()
             shutil.rmtree(scratch, ignore_errors=True)
     finally:
+        embedded._started, embedded._handle = cached
         os.environ.pop("EMBEDDED_DB_DIR", None)
         if saved is not None:
             os.environ["EMBEDDED_DB_DIR"] = saved

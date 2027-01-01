@@ -28,7 +28,8 @@ class AuditLogEntry(Base, TimestampMixin):
     workspace_id: Mapped[str | None] = mapped_column(StringUUID(), index=True, nullable=True)
     actor_user_id: Mapped[str | None] = mapped_column(StringUUID(), nullable=True)
     resource_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    resource_id: Mapped[str] = mapped_column(StringUUID(), nullable=False)
+    # Text, as migration 0001 created it: not every id is a UUID ("all").
+    resource_id: Mapped[str] = mapped_column(String(36), nullable=False)
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     ip_address: Mapped[str | None] = mapped_column(String(45), nullable=True)

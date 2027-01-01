@@ -962,3 +962,22 @@ def test_every_workflow_audit_publish_carries_a_source_event_id():
         and not any(kw.arg == "source_event_id" for kw in node.keywords)
     ]
     assert not missing, f"{sorted(pinned)} without source_event_id at lines {missing}"
+
+
+async def test_audit_search_matches_a_resource_id_written_in_upper_case(app_client):
+    from tests.conftest import create_workspace, register_user, ws_headers
+
+    tokens = await register_user(app_client, "search@example.com")
+    ws = await create_workspace(app_client, tokens)
+    headers = ws_headers(tokens, ws["id"])
+    rows = []
+    for _ in range(50):
+        rows = (await app_client.get("/api/v1/audit", headers=headers)).json()
+        if rows:
+            break
+        await asyncio.sleep(0.05)
+    resource_id = rows[0]["resource_id"]
+    found = await app_client.get(
+        "/api/v1/audit", params={"q": resource_id.upper()}, headers=headers
+    )
+    assert resource_id in [r["resource_id"] for r in found.json()]
