@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Security release for a project on `v0.3.1`. It adds no migration. Read
-"Upgrade steps" before you upgrade. Each adopter action is marked "Action".
+## [0.3.2] - 2027-01-01
+
+Security release. A project on `v0.3.1` takes this tag with
+`make upstream-pull TAG=v0.3.2` or the manual steps in `docs/UPGRADING.md`
+section 2. It adds no migration. Read "Upgrade steps" before you upgrade. Each
+adopter action is marked "Action".
 
 ### Upgrade steps
 
