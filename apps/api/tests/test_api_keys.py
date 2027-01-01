@@ -1,5 +1,5 @@
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -75,7 +75,7 @@ async def test_api_key_timestamps_are_offset_aware(app_client):
         client,
         headers,
         permissions=["member:read"],
-        body={"expires_at": "2027-01-01T00:00:00Z"},
+        body={"expires_at": (datetime.now(UTC) + timedelta(days=30)).isoformat()},
     )
     # a real call so record_use populates last_used_at, then revoke
     key_headers = {"Authorization": f"Bearer {key['key']}", "X-Workspace-ID": ws["id"]}
