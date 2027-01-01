@@ -7,26 +7,16 @@ callback is sent the matching oauth_state cookie.
 
 import asyncio
 import json
-import os
-import shutil
-import tempfile
-import threading
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-import asyncpg
 import pytest
 from sqlalchemy import func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import src.api.routes.oauth as oauth_routes
 from src.core.cache import TtlCache
-from src.db import embedded as embedded_mod
-from src.db.base import Base
-from src.db.embedded import _kill_postmaster, embedded_uri
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.models.oauth import OAuthAccount
@@ -36,7 +26,13 @@ from src.services.auth import AuthError, AuthService
 from src.services.profiles import ProfileService
 from src.settings import settings
 from tests.bus_doubles import RecordingBus
-from tests.conftest import auth_headers, create_workspace, register_user, wait_for
+from tests.conftest import auth_headers, create_workspace, register_user
+from tests.postgres_fixtures import (
+    _raw_dsn,
+    _wait_for_blocked_pid,
+    pg_session_factory,  # noqa: F401
+    postgres_url,  # noqa: F401
+)
 from tests.test_oauth import PROVIDERS, _mock_oauth
 
 LINK = "/api/v1/auth/oauth"
@@ -870,7 +866,7 @@ async def test_delete_account_superuser_removes_identities_and_frees_identity(ap
 
 # ------------------------------------------------------- #2036 concurrent unlink
 # The lock-and-recheck, observed on Postgres (precedent
-# tests/test_api_key_expiry.py:390-395,429-483,540-635). with_for_update() is a
+# tests/test_api_key_expiry.py). with_for_update() is a
 # no-op on SQLite, so the SQLite gathers below are outcome regressions only;
 # the holder tests are the mechanism proof. A holder session locks the user
 # row and deletes identity A without committing; the real service unlink on a
@@ -880,99 +876,6 @@ async def test_delete_account_superuser_removes_identities_and_frees_identity(ap
 # SQLite reproduces the interleaving only partially (precedent
 # tests/test_api_key_quota_window.py:220-223): these gathers assert observable
 # outcomes on the default suite, not the lock mechanism.
-
-
-def _raw_dsn(sqlalchemy_url: str) -> str:
-    return sqlalchemy_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-
-
-def _postgres_reachable(url: str) -> bool:
-    dsn = _raw_dsn(url)
-    ok = False
-
-    def _probe() -> None:
-        nonlocal ok
-
-        async def _ping() -> None:
-            conn = await asyncpg.connect(dsn, timeout=5)
-            try:
-                await conn.execute("SELECT 1")
-            finally:
-                await conn.close()
-
-        try:
-            asyncio.run(_ping())
-            ok = True
-        except Exception:
-            ok = False
-
-    thread = threading.Thread(target=_probe, daemon=True)
-    thread.start()
-    thread.join(timeout=10)
-    return ok
-
-
-@pytest.fixture(scope="module")
-def postgres_url() -> str:
-    """Throwaway Postgres via $TEST_POSTGRES_URL or embedded pgserver; skip if none."""
-    override = os.environ.get("TEST_POSTGRES_URL")
-    if override:
-        if not _postgres_reachable(override):
-            pytest.skip(f"TEST_POSTGRES_URL is not reachable: {override}")
-        yield override
-        return
-
-    scratch = Path(tempfile.mkdtemp(prefix="saas-oauth-unlink-pg-"))
-    saved = os.environ.get("EMBEDDED_DB_DIR")
-    os.environ["EMBEDDED_DB_DIR"] = str(scratch)
-    # embedded_uri() is a process-global singleton and the other PG module's
-    # teardown kills its postmaster without clearing it, so a stale handle
-    # would hand back a dead server's URI. Reset it so this module starts its
-    # own, and clear it again on teardown for the next module.
-    embedded_mod._started = False
-    embedded_mod._handle = None
-    try:
-        try:
-            url: str | None = embedded_uri()
-        except Exception as exc:
-            pytest.skip(f"postgres unavailable: {exc}")
-        try:
-            yield url
-        finally:
-            with suppress(Exception):
-                _kill_postmaster()
-            embedded_mod._started = False
-            embedded_mod._handle = None
-            shutil.rmtree(scratch, ignore_errors=True)
-    finally:
-        os.environ.pop("EMBEDDED_DB_DIR", None)
-        if saved is not None:
-            os.environ["EMBEDDED_DB_DIR"] = saved
-
-
-@pytest.fixture
-async def pg_session_factory(postgres_url) -> async_sessionmaker[AsyncSession]:
-    engine = create_async_engine(postgres_url)
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-    finally:
-        await engine.dispose()
-
-
-async def _wait_for_blocked_pid(dsn: str, pid: int, timeout_s: float = 10.0) -> bool:
-    conn = await asyncpg.connect(dsn, timeout=5)
-    try:
-        return await wait_for(
-            lambda: conn.fetchval("select pg_blocking_pids($1)", pid),
-            timeout_secs=timeout_s,
-            interval=0.05,
-        )
-    finally:
-        await conn.close()
 
 
 async def _seed_pg_unlink_user(factory, *, email: str, password_hash=None):
@@ -1034,7 +937,9 @@ async def _blocked_unlink(
 
 
 async def test_unlink_concurrent_two_identities_last_method_refused_postgres(
-    pg_session_factory, postgres_url, oauth_on
+    pg_session_factory,  # noqa: F811
+    postgres_url,  # noqa: F811
+    oauth_on,
 ):
     """AC-1/AC-7: holder removed A; contended unlink of B is refused, B intact, no audit."""
     user_id, a_id, b_id = await _seed_pg_unlink_user(
@@ -1060,7 +965,9 @@ async def test_unlink_concurrent_two_identities_last_method_refused_postgres(
 
 
 async def test_unlink_concurrent_same_identity_not_found_postgres(
-    pg_session_factory, postgres_url, oauth_on
+    pg_session_factory,  # noqa: F811
+    postgres_url,  # noqa: F811
+    oauth_on,
 ):
     """AC-4/AC-7: holder removed the target; contended same-identity unlink is 404-code."""
     user_id, a_id, b_id = await _seed_pg_unlink_user(
@@ -1086,7 +993,9 @@ async def test_unlink_concurrent_same_identity_not_found_postgres(
 
 
 async def test_unlink_concurrent_with_password_succeeds_postgres(
-    pg_session_factory, postgres_url, oauth_on
+    pg_session_factory,  # noqa: F811
+    postgres_url,  # noqa: F811
+    oauth_on,
 ):
     """AC-6/AC-7 + stale-preload pin: holder sets a password and removes A.
 

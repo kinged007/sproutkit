@@ -9,7 +9,7 @@ from src.db.session import SessionFactory
 from src.jobs.registry import job_registry
 from src.models.jobs import JobDefinition, JobRun
 from src.services.jobs import JobService
-from tests.test_oauth_linking import pg_session_factory, postgres_url  # noqa: F401
+from tests.postgres_fixtures import pg_session_factory, postgres_url  # noqa: F401
 
 KEY = "system.retention_cleanup"
 
