@@ -849,3 +849,37 @@ async def test_a_delegated_editor_cannot_read_or_overwrite_private_custom_data(a
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["custom_data"]["_private_note"] == "mine"
+
+
+def _spellings(user_id: str) -> list[str]:
+    """Other texts that name the same UUID."""
+    bare = user_id.replace("-", "")
+    return [user_id.upper(), bare, f"urn:uuid:{user_id}", "{" + user_id + "}"]
+
+
+async def test_own_account_guards_ignore_how_the_id_is_written(app_client):
+    client = app_client
+    tokens = await register_user(client, "self@f2.com")
+    ws = await create_workspace(client, tokens)
+    me = (await client.get("/api/v1/auth/me", headers=auth_headers(tokens))).json()
+    session = ws_headers(tokens, ws["id"])
+    key = await client.post(
+        "/api/v1/api-keys",
+        json={"name": "k", "permissions": [PROFILE_UPDATE]},
+        headers=session,
+    )
+    assert key.status_code == 201, key.text
+    keyed = {"Authorization": f"Bearer {key.json()['key']}", "X-Workspace-ID": ws["id"]}
+
+    for user_id in _spellings(me["id"]):
+        for headers in (session, keyed):
+            password = await client.post(
+                f"/api/v1/users/{user_id}/password",
+                json={"new_password": "TakenOver123!"},
+                headers=headers,
+            )
+            assert password.status_code == 403, f"{user_id}: {password.text}"
+            assert "your own password" in password.json()["detail"]
+            revoke = await client.delete(f"/api/v1/users/{user_id}/sessions", headers=headers)
+            assert revoke.status_code == 400, f"{user_id}: {revoke.text}"
+            assert "your own sessions" in revoke.json()["detail"]

@@ -122,7 +122,7 @@ async def get_user_profile(
     service = ProfileService(db, container.bus)
     # The delegated branch swallows a refusal, so validate here: a malformed id
     # must 404 before the projection query binds it.
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     if user_id != principal.user.id and await can_target_profile_update(
         user_id, response, db, principal, workspace_id
     ):
@@ -341,7 +341,7 @@ async def export_user_data(
     container=Depends(get_container),
 ):
     service = ProfileService(db, container.bus)
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     bundle = await service.export_bundle(user_id)
     import json
 

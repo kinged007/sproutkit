@@ -33,12 +33,12 @@ def get_container(request: Request):
 
 def uuid_or_404(value: str, label: str) -> str:
     # StringUUID's bind processor raises ValueError (-> 500) on a malformed id,
-    # so validate before it reaches the query.
+    # so validate before it reaches the query. Compare the returned form only: one
+    # UUID can be written in several ways.
     try:
-        uuid.UUID(value)
+        return str(uuid.UUID(value))
     except ValueError:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{label} not found") from None
-    return value
 
 
 @dataclass
@@ -425,7 +425,7 @@ async def _target_profile_update(
 ) -> bool:
     """The strict check behind both entry points; raises 403/404 on refusal."""
     # A malformed id can never name a member, so it 404s before any UUID bind.
-    uuid_or_404(user_id, "user")
+    user_id = uuid_or_404(user_id, "user")
     if principal.is_deployment_admin or principal.user.id == user_id:
         # This branch skips the membership lookup, so it is also the only path
         # where nothing has checked that the target is a real user: without the
@@ -462,7 +462,7 @@ async def require_target_profile_update(
     never confirms whether a user exists outside the caller's workspace.
     """
     await _target_profile_update(user_id, response, db, principal, workspace_id)
-    return user_id
+    return uuid_or_404(user_id, "user")
 
 
 async def require_existing_workspace(
