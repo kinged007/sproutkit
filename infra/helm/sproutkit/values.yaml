@@ -36,6 +36,8 @@ web:
 # Existing secrets — set via values or a pre-created secret `sproutkit-secrets`
 # with keys: SECRET_KEY, FERNET_KEYS, DATABASE_URL, NATS_URL
 existingSecret: ""
+# Set your own random secretKey and fernetKeys: the API does not start with this
+# secretKey, and logs an error for this fernetKeys.
 secretKey: "change-me"
 fernetKeys: "change-me"
 databaseUrl: "postgresql+asyncpg://sproutkit:change-me@postgres:5432/sproutkit"

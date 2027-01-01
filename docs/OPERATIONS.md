@@ -95,6 +95,25 @@ An invitation token is given only to the invited address: in the invitation emai
 - After upgrading from a release that returned tokens to inviters, revoke every pending
   invitation and send it again.
 
+## Secrets
+
+Outside `ENVIRONMENT=development` and `test`, the API does not start while
+`SECRET_KEY` is empty or still has the default value from this repository or
+its Helm chart: anyone could sign a valid access token with it. Set a random
+value, for example from `openssl rand -hex 32`, as `SECRET_KEY` (the Helm chart's
+`secretKey`, or your `existingSecret`) and restart every API process. Changing it
+makes issued access tokens invalid and nothing else: browsers get a new one from
+their refresh cookie, API clients that sign in with a password use their refresh
+token or sign in again, and API keys, refresh sessions and stored secrets are
+unaffected.
+
+The API also does not start while the `FERNET_KEYS` value from `.env.example`
+is the key that encrypts new secrets. Other default values in `FERNET_KEYS` are
+logged as an error on every start. To replace either, append a random key (`old,new`) and set `SECRET_ENCRYPT_VERSION` to
+its position. Keep the old key in the list, or the secrets already stored
+cannot be decrypted. The Helm chart has no value for `SECRET_ENCRYPT_VERSION`:
+supply both through `existingSecret`.
+
 ## Metrics
 
 `GET /metrics` exposes Prometheus text exposition (no auth, same as
