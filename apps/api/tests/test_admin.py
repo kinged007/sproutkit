@@ -12,6 +12,7 @@ from src.models.audit import AuditLogEntry
 from src.models.core import Notification
 from src.models.user_profile import UserProfile
 from src.models.workspace import Role, User, Workspace
+from src.services.notifications import NotificationService
 from tests.conftest import (
     auth_headers,
     create_workspace,
@@ -267,6 +268,48 @@ async def test_admin_flags_reject_malformed_workspace_id(app_client):
     detail = resp.json()["detail"][0]
     assert detail["type"] == "uuid_parsing", resp.text
     assert detail["loc"] == ["path", "workspace_id"], resp.text
+
+
+async def test_reads_drop_the_internal_source_event_id(app_client):
+    """The dedupe key stays out of both audit reads and the notification list.
+
+    The export has its own test:
+    `test_export_audit_details_drop_the_internal_source_event_id`.
+    """
+    client, tokens = await _superuser_client(app_client)
+    headers = auth_headers(tokens)
+    ws = await create_workspace(client, tokens, "Dedupe Co")
+    user_id = (await client.get("/api/v1/auth/me", headers=headers)).json()["id"]
+    async with SessionFactory() as session:
+        session.add(
+            AuditLogEntry(
+                workspace_id=ws["id"],
+                resource_type="workspace",
+                resource_id=ws["id"],
+                action="workspace.renamed",
+                details={"source_event_id": "evt-1", "name": "Renamed"},
+            )
+        )
+        await NotificationService(session).create(
+            user_id=user_id,
+            workspace_id=ws["id"],
+            type="test",
+            title="Dedupe",
+            metadata={"url": "/inbox"},
+            source_event_id="evt-2",
+        )
+        await session.commit()
+
+    for url in ("/api/v1/audit", "/api/v1/admin/audit"):
+        resp = await client.get(url, headers=ws_headers(tokens, ws["id"]))
+        assert resp.status_code == 200, (url, resp.text)
+        details = [e["details"] for e in resp.json() if e["action"] == "workspace.renamed"]
+        assert details == [{"name": "Renamed"}], url
+
+    resp = await client.get("/api/v1/notifications", headers=ws_headers(tokens, ws["id"]))
+    assert resp.status_code == 200, resp.text
+    payloads = [n["payload"] for n in resp.json() if n["title"] == "Dedupe"]
+    assert payloads == [{"url": "/inbox"}]
 
 
 async def test_admin_audit_cross_workspace(app_client):
@@ -606,3 +649,15 @@ async def test_workspace_lists_tiebreaker_on_explicit_sort(app_client):
         assert resp.status_code == 200, (url, resp.text)
         # Without the `id` tiebreaker the tied ids come back in insertion order.
         assert _tied_ids(resp.json(), ids) == sorted(ids, reverse=True), url
+
+
+async def test_admin_user_search_refuses_an_operator_it_cannot_apply(app_client):
+    client, tokens = await _superuser_client(app_client)
+    headers = auth_headers(tokens)
+    for query in ("search_like=plain", "filter[search][contains]=plain"):
+        resp = await client.get(f"/api/v1/admin/users?{query}", headers=headers)
+        assert [u["email"] for u in resp.json()] == ["plain@example.com"], query
+    for query in ("search_ne=plain", "filter[search][ne]=plain"):
+        resp = await client.get(f"/api/v1/admin/users?{query}", headers=headers)
+        assert resp.status_code == 422, query
+        assert resp.json()["code"] == "query_operator_unsupported", query

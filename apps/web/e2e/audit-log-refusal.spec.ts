@@ -147,6 +147,68 @@ test.describe("audit log fetch", () => {
     expect(calls).toBe(2);
   });
 
+  test("a failed refetch keeps the loaded rows and reports the failure", async ({ page }) => {
+    const entries = Array.from({ length: 25 }, (_, i) => ({
+      id: `entry-${i}`,
+      action: `action.${i}`,
+      resource_type: "member",
+      resource_id: `resource-${i}`,
+      created_at: "2026-01-01T00:00:00Z",
+    }));
+    await mockApi(page, { signedIn: true, lists: { audit: entries } });
+    let fail = false;
+    await page.route("**/api/v1/audit**", (route) =>
+      fail
+        ? route.fulfill({ status: 500, contentType: "application/json", body: "{}" })
+        : route.fallback(),
+    );
+    const failure = page.getByRole("status").filter({ hasText: "Could not load audit entries." });
+
+    await page.goto("/settings/workspace/audit");
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByText("action.20", { exact: true })).toBeVisible();
+
+    // Page 1 is cached, so going back shows its rows while the refetch fails.
+    fail = true;
+    await page.getByRole("button", { name: "Previous" }).click();
+    await expect(failure).toBeVisible();
+    await expect(page.getByText("action.0", { exact: true })).toBeVisible();
+    await expect(page.getByText("Page 1 of 2")).toBeVisible();
+
+    fail = false;
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(failure).toHaveCount(0);
+    await expect(page.getByText("action.0", { exact: true })).toBeVisible();
+  });
+
+  test("the pager is hidden while a page has no data", async ({ page }) => {
+    const entries = Array.from({ length: 25 }, (_, i) => ({
+      id: `entry-${i}`,
+      action: `action.${i}`,
+      resource_type: "member",
+      resource_id: `resource-${i}`,
+      created_at: "2026-01-01T00:00:00Z",
+    }));
+    await mockApi(page, { signedIn: true, lists: { audit: entries } });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/v1/audit**", async (route) => {
+      if (new URL(route.request().url()).searchParams.get("_start") === "20") await held;
+      await route.fallback();
+    });
+
+    await page.goto("/settings/workspace/audit");
+    await page.getByRole("button", { name: "Next" }).click();
+
+    await expect(page.getByText("Loading…")).toBeVisible();
+    await expect(page.getByText(/^Page \d+ of \d+$/)).toHaveCount(0);
+
+    release();
+    await expect(page.getByText("Page 2 of 2")).toBeVisible();
+  });
+
   test("a genuinely empty log still says it is empty", async ({ page }) => {
     await mockApi(page, { signedIn: true });
 

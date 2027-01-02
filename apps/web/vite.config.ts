@@ -2,6 +2,8 @@ import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv } from "vite";
 
+import { devHostsFromCorsOrigins } from "./devHosts.ts";
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
   // A literal, not a runtime call, so esbuild folds the dev-note branches away
@@ -10,6 +12,10 @@ export default defineConfig(({ mode }) => {
   // Vite reads VITE_* from process.env after this config runs, so the default
   // reaches both import.meta.env and the %VITE_APP_NAME% placeholder in index.html.
   process.env.VITE_APP_NAME = env.VITE_APP_NAME || "SproutKit";
+
+  // `make web` does not go through scripts/dev.py, so fall back to the API's .env.
+  // An exported CORS_ORIGINS takes precedence.
+  const { CORS_ORIGINS } = loadEnv(mode, path.resolve(__dirname, "../api"), "CORS_ORIGINS");
 
   return {
     plugins: [react()],
@@ -24,7 +30,10 @@ export default defineConfig(({ mode }) => {
     server: {
       host: true,
       port: Number(process.env.WEB_PORT) || 5173,
-      allowedHosts: [".coder.munyard.biz"],
+      // Dev-only. Hosts come from CORS_ORIGINS, so an origin the API accepts is
+      // also served here.
+      // No domain is hardcoded; loopback/IPs pass Vite's own check anyway.
+      allowedHosts: devHostsFromCorsOrigins(CORS_ORIGINS),
       proxy: {
         "/api/": {
           target: `http://localhost:${process.env.API_PORT || 8000}`,

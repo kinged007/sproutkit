@@ -99,12 +99,12 @@ repository. The fleet workflows and fleet jobs run only when the repository vari
 
 | Job | What it runs | Kind | Adopt on its own |
 |---|---|---|---|
-| `api-lint` | `ruff check` and `ruff format --check` in `apps/api` | Generic | Copy the job. |
+| `api-lint` | `make api-lint`: `ruff check` and `ruff format --check` in `apps/api` and `scripts/dev.py` | Generic | Copy the job and the `api-lint` make target. |
 | `api-test` | `pytest` in `apps/api` | Generic | Copy the job. |
 | `db-check` | `make db-check` (migration heads and model drift) | Generic | Copy the job and `scripts/db-check.sh`. |
 | `conventions-check` | `make conventions-check`: the script-enforceable `CONV-*` rules in `docs/architecture/CONVENTIONS.md` | Generic | Copy the job and `scripts/check-conventions.sh`. |
 | `upgrade-check` | `make upgrade-check`: upgrades each tag in `scripts/upgrade-tags.txt` to the current tree and checks data, heads and schema drift. Runs only in the template repository. | Fleet | Delete the `if:` line. It needs release tags in the repository. |
-| `template-paths` | In a repository created from the template: reports template-owned files changed since the last template sync (advisory). In the template repository: runs the script self-test. | Generic | Copy the job and `scripts/check-template-paths.sh`. The job compares the repository name with the template's name. |
+| `template-paths` | In a repository created from the template: reports template-owned files changed since the last template sync (advisory). In the template repository: runs the script self-test. | Generic | Copy the job and `scripts/check-template-paths.sh`. The job compares the repository id with the template's id. |
 | `web` (checks `web-build`, `web-test`, `web-e2e`) | One matrix over `npm run build`, `node --test` with a non-zero test count, and `npm run test:e2e` in `apps/web` | Generic | Copy the job. Remove matrix entries you do not need. |
 | `trailing-newline` | Fails when a tracked `*.ts`, `*.tsx`, `*.py`, `*.sh` or `*.md` file has no final newline | Generic | Copy the job. |
 | `branch-guard-test` | `bash scripts/branch-guard.test.sh` (fixture repository, no network) | Fleet | Delete the `if:` line. Copy with `branch-guard.yml`. |

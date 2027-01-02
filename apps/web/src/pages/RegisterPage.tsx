@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useRegister } from "@refinedev/core";
+import { useGo } from "@refinedev/core";
 import { Link, Navigate } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -7,9 +7,11 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SsoButtons, fetchAuthConfig } from "@/components/AuthConfig";
+import { authProvider } from "@/providers/authProvider";
 
 export function RegisterPage() {
-  const { mutate: register, isPending } = useRegister();
+  const go = useGo();
+  const [isPending, setPending] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
@@ -21,13 +23,25 @@ export function RegisterPage() {
   }, []);
   if (config && !config.registration_enabled) return <Navigate to="/login" replace />;
 
-  const submit = (e: React.FormEvent) => {
+  // Call authProvider directly instead of useRegister, as LoginPage does:
+  // refine's useRegister answers every success:false result with an error
+  // toast (which covered the Register button) and never calls a per-call
+  // onError, so the inline message below was never shown.
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    register(
-      { first_name: firstName, last_name: lastName, email, password },
-      { onError: (err) => setError((err as Error)?.message ?? "Registration failed") },
-    );
+    setPending(true);
+    try {
+      const res = await authProvider.register!({ first_name: firstName, last_name: lastName, email, password });
+      if (res.success) {
+        // replace: Back must not return to a spent sign-up form.
+        go({ to: res.redirectTo ?? "/", type: "replace" });
+        return;
+      }
+      setError((res.error as Error)?.message || "Registration failed");
+    } finally {
+      setPending(false);
+    }
   };
 
   return (
@@ -92,7 +106,11 @@ export function RegisterPage() {
                 minLength={8}
               />
             </div>
-            {error && <p className="text-destructive text-sm">{error}</p>}
+            {error && (
+              <p role="alert" className="text-destructive text-sm">
+                {error}
+              </p>
+            )}
             <Button type="submit" disabled={isPending}>
               {isPending ? "Creating account…" : "Register"}
             </Button>

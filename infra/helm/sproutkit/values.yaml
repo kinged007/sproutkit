@@ -33,6 +33,10 @@ api:
   # AUTH_PASSWORD_ENABLED and OAUTH_AUTO_LINK_VERIFIED_EMAIL_ONLY have no
   # values field; supply a non-default value through the secret.
   oauthProviders: []
+  # Address or CIDR of the ingress controller, comma-separated. Until it is set,
+  # every visitor has the ingress's address, so they all share one sign-up limit
+  # and audit entries show the wrong address (docs/OPERATIONS.md).
+  forwardedAllowIps: ""
   readinessProbe:
     path: /api/v1/readyz
   livenessProbe:
@@ -41,14 +45,34 @@ api:
 web:
   port: 80
 
+# Where uploaded files are stored. With api.replicas above 1, set driver: s3 or
+# an existingClaim; otherwise the chart does not render (docs/OPERATIONS.md).
+storage:
+  # local or s3. Empty leaves STORAGE_DRIVER to existingSecret; without one the
+  # API uses local. With api.replicas above 1, s3 must be set here.
+  driver: ""
+  # local only: a ReadWriteMany PersistentVolumeClaim shared by all API pods.
+  existingClaim: ""
+  # Written to the chart's secret. With existingSecret, put the STORAGE_S3_*
+  # keys in that secret instead.
+  s3:
+    bucket: ""
+    endpoint: ""
+    region: ""
+    accessKeyId: ""
+    secretAccessKey: ""
+
 # Existing secrets — set via values or a pre-created secret `sproutkit-secrets`
 # with keys: SECRET_KEY, FERNET_KEYS, DATABASE_URL, NATS_URL, OAUTH_PROVIDERS
 # (required when oauthProviders are used)
 existingSecret: ""
+# Set your own random secretKey and fernetKeys: the API does not start with this
+# secretKey, and logs an error for this fernetKeys.
 secretKey: "change-me"
 fernetKeys: "change-me"
-databaseUrl: "postgresql+asyncpg://sproutkit:change-me@postgres:5432/sproutkit"
-natsUrl: "nats://nats:4222"
+# Empty: the postgres and nats instances that this chart deploys.
+databaseUrl: ""
+natsUrl: ""
 eventBusDriver: "nats"
 corsOrigins: "https://sproutkit.example.com"
 frontendUrl: "https://sproutkit.example.com"

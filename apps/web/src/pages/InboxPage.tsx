@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useUpdate, useCustomMutation, useInvalidate, useGetIdentity } from "@refinedev/core";
 import { useWorkspaceList, useWorkspaceCustom } from "../hooks/useWorkspaceQuery";
 import Markdown from "react-markdown";
@@ -31,12 +31,14 @@ import {
   partitionConversations,
   shouldFetchNextPage,
 } from "../lib/support-conversation";
+import { mergeThread, newestFirst, OPTIMISTIC_ID_PREFIX } from "../lib/thread";
 import type { Notification, Conversation, Message, Identity, Member, SupportUser } from "../types";
 import { getDisplayName, getDisplayNameFromRow } from "../types";
 import { ComposeDialog } from "../components/inbox/ComposeDialog";
 import { TiptapEditor } from "../components/inbox/TiptapEditor";
 import { EditParticipantsDialog } from "../components/inbox/EditParticipantsDialog";
 import {
+  addOlderThreadMessages,
   applyConversationRead,
   applyMessageCreated,
   invalidateUnreadCounts,
@@ -48,6 +50,9 @@ import {
 type Tab = "messages" | "support" | "notifications";
 type StatusFilter = "unread" | "read" | "all";
 type ArchivedFilter = "active" | "archived";
+type Thread = { data: Message[]; total: number };
+
+const MESSAGE_PAGE_SIZE = 100;
 
 const STATUS_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "unread", label: "Unread" },
@@ -109,6 +114,8 @@ export function InboxPage() {
   const openedAtRef = useRef(0);
   const pendingTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeOlderRef = useRef<{ top: number; height: number } | null>(null);
   const invalidate = useInvalidate();
 
   // Debounce search
@@ -415,9 +422,7 @@ export function InboxPage() {
   const participantNames = useMemo(
     () =>
       (selectedConversation?.participants ?? []).map((p) =>
-        getDisplayNameFromRow(
-          p as unknown as { display_name: string; first_name?: string | null; last_name?: string | null },
-        ),
+        getDisplayNameFromRow(p),
       ),
     [selectedConversation],
   );
@@ -430,26 +435,65 @@ export function InboxPage() {
   const { mutateAsync: customMutateAsync } = useCustomMutation();
 
   // Messages for selected conversation
-  const { result: messagesResult, query: messagesQuery } = useWorkspaceCustom<Message[]>({
-    url: selectedConvId ? `conversations/${selectedConvId}/messages` : "",
-    method: "get",
-    config: {
-      query: { limit: 100 },
-    },
+  const threadQuery = {
+    resource: selectedConvId ? `conversations/${selectedConvId}/messages` : "",
+    sorters: [{ field: "created_at", order: "desc" as const }],
+    // liveCache patches the thread from the socket frame; no refetch per message.
+    liveMode: "off" as const,
+    errorNotification: false as const,
+  };
+  const { result: messagesResult, query: messagesQuery } = useWorkspaceList<Message>({
+    ...threadQuery,
+    pagination: { currentPage: 1, pageSize: MESSAGE_PAGE_SIZE },
     // The inline note in the thread header is this failure's only signal;
     // refine's default toast would echo it transiently next to the note.
-    errorNotification: false,
     queryOptions: {
       enabled: !!selectedConvId && isConversationTab,
       // Network failures make one attempt; a 4xx never retries anyway.
       retry: false,
+      structuralSharing: (previous: unknown, next: unknown) => {
+        const held = (previous as Thread | undefined)?.data;
+        return held ? { ...(next as Thread), data: mergeThread(held, (next as Thread).data) } : next;
+      },
     },
   });
-  const messages: Message[] = useMemo(() => {
-    const raw = messagesResult?.data as unknown;
-    if (raw && Array.isArray(raw)) return raw as Message[];
-    return [];
-  }, [messagesResult]);
+  const messages: Message[] = useMemo(
+    () => [...((messagesResult?.data ?? []) as Message[])].reverse(),
+    [messagesResult?.data],
+  );
+  const loadedCount = messages.filter((m) => !m.id.startsWith(OPTIMISTIC_ID_PREFIX)).length;
+  const hasOlder = (messagesResult?.total ?? 0) > loadedCount;
+  // Offsets count from the newest message, so a page can overlap the loaded
+  // ones but never skips one; duplicates are dropped by id.
+  const { query: olderQuery } = useWorkspaceList<Message>({
+    ...threadQuery,
+    pagination: {
+      currentPage: Math.floor(loadedCount / MESSAGE_PAGE_SIZE) + 1,
+      pageSize: MESSAGE_PAGE_SIZE,
+    },
+    // Its own cache entry, which liveCache leaves alone.
+    meta: { olderPage: true },
+    queryOptions: { enabled: false, retry: false },
+  });
+  const loadOlder = async () => {
+    const conversationId = selectedConvId;
+    if (!conversationId) return;
+    const { data, isError } = await olderQuery.refetch();
+    const older = (data?.data ?? []) as Message[];
+    // The observer may have moved to another conversation while loading.
+    if (isError || !data || older.some((m) => m.conversation_id !== conversationId)) return;
+    // Offsets have moved past everything held: more than a page arrived unseen.
+    if (!older.some((m) => newestFirst(m, messages[0]) > 0)) {
+      await messagesQuery.refetch();
+      return;
+    }
+    // Read after the request: the reader may have scrolled during it.
+    const scroller = threadRef.current;
+    if (scroller) {
+      scrollBeforeOlderRef.current = { top: scroller.scrollTop, height: scroller.scrollHeight };
+    }
+    addOlderThreadMessages(conversationId, older, data.total ?? 0);
+  };
   const messagesLoading = messagesQuery.isLoading;
   const messagesError = messagesQuery.isError;
   // A 4xx means the server answered and refused; only a transport failure or 5xx
@@ -458,12 +502,24 @@ export function InboxPage() {
   const hasCachedMessages = messages.length > 0;
   const staleNote = messagesError && hasCachedMessages;
 
-  // Auto scroll to bottom when messages change.
+  // Auto scroll to bottom when a newer message appears.
+  const newestMessageId = messages[messages.length - 1]?.id;
   useEffect(() => {
     if (messagesEndRef.current) {
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages]);
+  }, [newestMessageId, selectedConversation?.id, isConversationTab]);
+
+  // Older messages are added above: keep the reader where they were.
+  useLayoutEffect(() => {
+    const before = scrollBeforeOlderRef.current;
+    const scroller = threadRef.current;
+    if (!before || !scroller) return;
+    scrollBeforeOlderRef.current = null;
+    scroller.scrollTop = before.top + scroller.scrollHeight - before.height;
+    // The last page removes the focused button, which leaves focus on the body.
+    if (!hasOlder && document.activeElement === document.body) scroller.focus({ preventScroll: true });
+  }, [messages[0]?.id]);
 
   // Mark read when conversation opened – also clears the grouped notification pointer for that conversation
   useEffect(() => {
@@ -604,7 +660,7 @@ export function InboxPage() {
     const mentioned = mentionIds;
     // Optimistic: append directly to the thread cache so the message shows
     // before the server round-trip.
-    const tempId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const tempId = `${OPTIMISTIC_ID_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const optimistic: Message = {
       id: tempId,
       conversation_id: conversationId,
@@ -904,10 +960,8 @@ export function InboxPage() {
                         <span className="text-muted-foreground shrink-0 text-[11px]">{formatListTime(c.last_message_at)}</span>
                         <div className="flex min-w-0 -space-x-1">
                           {c.participants.slice(0, 3).map((p) => {
-                            const name = getDisplayNameFromRow(
-                              p as unknown as { display_name: string; first_name?: string | null; last_name?: string | null },
-                            );
-                            const pEmail = (p as unknown as { email?: string | null }).email ?? null;
+                            const name = getDisplayNameFromRow(p);
+                            const pEmail = p.email ?? null;
                             return (
                               <UserAvatar
                                 key={p.id}
@@ -1104,10 +1158,8 @@ export function InboxPage() {
                       )}
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         {selectedConversation.participants.slice(0, 2).map((p) => {
-                          const name = getDisplayNameFromRow(
-                            p as unknown as { display_name: string; first_name?: string | null; last_name?: string | null },
-                          );
-                          const pEmail = (p as unknown as { email?: string | null }).email ?? null;
+                          const name = getDisplayNameFromRow(p);
+                          const pEmail = p.email ?? null;
                           const clickable = p.id !== identity?.id;
                           const badgeInner = (
                             <Badge
@@ -1136,8 +1188,8 @@ export function InboxPage() {
                                 avatarUrl={p.avatar_url}
                                 sizeClassName="h-4 w-4"
                                 fallbackClassName="text-[8px]"
-                                firstName={(p as unknown as { first_name?: string | null }).first_name ?? null}
-                                lastName={(p as unknown as { last_name?: string | null }).last_name ?? null}
+                                firstName={p.first_name ?? null}
+                                lastName={p.last_name ?? null}
                                 onClick={p.id === identity?.id ? undefined : () => setSelectedUser({ userId: p.id, fallback: { display_name: name, email: pEmail, avatar_url: p.avatar_url } })}
                               />
                               {name}
@@ -1161,7 +1213,7 @@ export function InboxPage() {
                               <TooltipContent side="bottom" align="start" className="max-w-[260px]">
                                 <div className="flex flex-col gap-1 text-xs">
                                   {selectedConversation.participants.map((p) => {
-                                    const name = getDisplayNameFromRow(p as unknown as { display_name: string; first_name?: string | null; last_name?: string | null });
+                                    const name = getDisplayNameFromRow(p);
                                     return (
                                       <span key={p.id} className="truncate">
                                         {name}
@@ -1191,7 +1243,7 @@ export function InboxPage() {
                 </div>
 
                 {/* Messages */}
-                <div data-testid="thread-messages" className="relative flex-1 overflow-y-auto p-4">
+                <div ref={threadRef} tabIndex={-1} data-testid="thread-messages" className="relative flex-1 overflow-y-auto p-4">
                   {/* A failed refetch keeps the cached messages. The note is sticky at the
                       top edge of the scroller, so it stays visible at any scroll position
                       — including the auto-scrolled-to-newest reading state.
@@ -1226,6 +1278,23 @@ export function InboxPage() {
                     )}
                   </p>
                   <div className="flex flex-col gap-4">
+                    {hasOlder && (
+                      <div className="flex flex-col items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => void loadOlder()}
+                          disabled={olderQuery.isFetching}
+                        >
+                          {t("common.inbox.load_older")}
+                        </Button>
+                        {olderQuery.isError && (
+                          <p role="alert" className="text-destructive text-sm">
+                            {t("common.inbox.load_older_failed")}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     {messagesLoading ? (
                       <p className="text-muted-foreground text-sm">Loading…</p>
                     ) : messagesError && !hasCachedMessages ? (

@@ -24,20 +24,26 @@ rows, audit log entries, webhook deliveries) is correct as long as that flag
 names your proxy. `infra/docker/docker-compose.prod.yml` pins the compose
 network to `172.30.0.0/24` and defaults `FORWARDED_ALLOW_IPS` to that subnet —
 the api service publishes no ports, so nginx is its only peer — and
-`infra/docker/.env` overrides it.
+`infra/docker/.env` overrides it. The test that keeps this trust list narrow
+reads the compose default only, so an override is yours to check. If Docker
+reports that the subnet overlaps an existing network, change the subnet and the
+`FORWARDED_ALLOW_IPS` default in that file together; the same test fails if
+only one of them moves.
 
 Keep the list narrow: `'*'` is a wildcard only as the whole value (`'*, 127.0.0.1'`
 trusts nothing beyond loopback), and under it uvicorn takes the leftmost
 `X-Forwarded-For` entry verbatim, so any peer that can reach the API port picks
 the address recorded against it. Set the flag to your proxy's IP, CIDR, or a
-comma-separated list — entries are parsed by uvicorn, which rejects nothing: one
-it cannot read as an address or a CIDR network is demoted to a literal that matches
-no peer, so the stack starts, nothing is logged, and when that entry was the proxy
-every recorded client IP becomes the proxy's and every IP-keyed limiter collapses
-into one bucket. Check the IP recorded on a row you just triggered after changing
-the list. Running the image outside compose already supplies both
-proxy flags: the CMD wires `--forwarded-allow-ips` to `FORWARDED_ALLOW_IPS`
-with a loopback-only default, quoted so a value with spaces stays one argv.
+comma-separated list. Uvicorn parses the entries and rejects none: an entry it
+cannot read as an address or a CIDR network becomes a literal that matches no
+peer, so the stack starts and nothing is logged. When that entry was the proxy,
+every recorded client IP becomes the proxy's, and the rate limits keyed on the
+client IP become shared by every client: registration and the mail-volume
+backstop each become one bucket, sign-in one bucket per email, and each OAuth
+endpoint one bucket per provider. After changing the list, create an API key
+and check the IP column of its entry in Workspace settings → Audit Log.
+Running the image outside compose already supplies both proxy flags: the CMD
+wires `--forwarded-allow-ips` to `FORWARDED_ALLOW_IPS` with a loopback-only default, quoted so a value with spaces stays one argv.
 Set `FORWARDED_ALLOW_IPS` to your proxy's address; until you do, no header is
 honoured and every address is the proxy's. The CMD does not run migrations
 (only the compose `command:` does), so apply `alembic upgrade heads` yourself
@@ -54,16 +60,19 @@ signups site-wide share one register window, so one abuser behind that
 shared address blocks every new user from registering until it drains.
 
 Only `X-Forwarded-For` is honoured. `X-Real-IP` and `CF-Connecting-IP` are read
-by neither uvicorn nor this code, so a proxy configured to send only
-`X-Real-IP` records the proxy's address.
+by neither uvicorn nor this code, and nor is RFC 7239 `Forwarded`, so a proxy
+configured to send only one of those records the proxy's address.
 
 ## Client scheme attribution
 
 `cookie_secure_for()` (`apps/api/src/core/security/cookies.py`) sets `Secure`
-on the refresh cookie only for HTTPS sessions, reading the scheme from
-`request.url.scheme` or the leftmost `X-Forwarded-Proto`. A TLS-terminating
-load balancer ends HTTPS and forwards plain HTTP to nginx, so nginx's `$scheme`
-is always `http`; without a fix the API never sees `https` and skips `Secure`.
+on the refresh cookie for HTTPS sessions, reading the scheme from
+`request.url.scheme` or the leftmost `X-Forwarded-Proto`. For a request it sees
+as plain HTTP it still sets `Secure`, unless `ENVIRONMENT` is `development` (the
+default) or `test`; `REFRESH_COOKIE_SECURE`, when set, overrides both. A
+TLS-terminating load balancer ends HTTPS and forwards plain HTTP to nginx, so
+nginx's `$scheme` is always `http`; without a fix the API never sees `https`,
+and a deployment left on `ENVIRONMENT=development` skips `Secure`.
 
 `infra/docker/nginx.conf` fixes this on the `/api/` and `/api/v1/ws` locations.
 It proves the requesting peer is a proxy this deployment trusts — a
@@ -74,7 +83,10 @@ a peer forwards that peer's `X-Forwarded-Proto` (leftmost entry of a chain,
 client that forges the header straight at nginx, falls back to the local
 `$scheme`, so a spoofed `https` cannot upgrade a plain-HTTP request. Inside a
 cloud VPC the set is wider than the compose subnet — every RFC1918 peer can
-reach it — and an IPv6 peer matches no entry and is therefore untrusted.
+reach it — and an IPv6 peer matches no entry and is therefore untrusted. Behind
+an IPv6 load balancer the API sees every HTTPS session as `http`, so a
+deployment left on `ENVIRONMENT=development` omits `Secure` with no error. Add
+the load balancer's IPv6 range to the set, and set `ENVIRONMENT=production`.
 
 Edit the trust set before going public. nginx has no env-configurable `geo`, so
 edit the ranges in `infra/docker/nginx.conf`: for a load balancer inside a
@@ -83,6 +95,35 @@ private network, trim them to its exact address; for one with a public address
 the shipped ranges do not contain it, so narrowing leaves the LB untrusted and
 the bug in place. The one conf is baked into the web image (Dockerfile.web), so
 every deployment running that image shares this edit.
+
+To replace the whole configuration without rebuilding the image, mount your
+file over `/etc/nginx/templates/default.conf.template`, not over
+`/etc/nginx/conf.d/default.conf`. The container generates `default.conf` from
+the template at each start: a read-only file mounted there makes the container
+exit with `Read-only file system`, and a writable one is overwritten. Only
+`${API_UPSTREAM}` is substituted in the template.
+
+## Secrets
+
+Docker Compose replaces `$name` in unquoted and double-quoted values of
+`infra/docker/.env`, with only a "variable is not set" warning: `pa$word`
+becomes `pa`. Single-quote a value that contains `$`, for example
+`SMTP_PASSWORD='ab$cd'`. A `POSTGRES_PASSWORD` that the database was already
+created with keeps its old, shortened value there; change it with
+`ALTER ROLE sproutkit PASSWORD '...'` when you quote it.
+
+Outside `ENVIRONMENT=development` and `test`, the API does not start while
+`SECRET_KEY` is empty or still has the default value from this repository or
+its Helm chart: anyone could sign a valid access token with it. Set a random
+value, for example from `openssl rand -hex 32`. Changing it makes issued access
+tokens and signed download links invalid; browsers get a new token by
+themselves.
+
+A default value in `FERNET_KEYS` is logged as an error on every start. To
+replace it, append a random key (`old,new`) and set `SECRET_ENCRYPT_VERSION` to
+its position. Keep the old key in the list, or the secrets already stored
+cannot be decrypted. The Helm chart has no value for `SECRET_ENCRYPT_VERSION`:
+supply both through `existingSecret`.
 
 ## Metrics
 
@@ -155,6 +196,44 @@ Counters are process-level and reset on restart (Prometheus treats this as a
 counter reset). Multi-replica deployments should scrape every replica or
 federate behind a gateway.
 
+## Uploads in the compose stack
+
+`docker-compose.prod.yml` stores uploads in the `sproutkit_storage` volume, at
+`/data/storage`. A stack created before that volume existed keeps them inside
+the `api` container, where recreating the container discards them. Copy them
+over before the new API starts. From the repository root, with the new code
+checked out and the old `api` container still in place:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc build &&
+  mkdir storage-backup &&
+  dc stop api &&
+  dc cp api:/root/.local/share/sproutkit/storage/. ./storage-backup &&
+  dc cp api:/root/.local/share/sproutkit/storage - | tar -t | awk '!/\/$/ {n++} END {print n+0}' &&
+  find storage-backup -type f | wc -l
+```
+
+The last two commands print the number of files in the container and in the
+copy. Continue only if both are printed and equal:
+
+```bash
+dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+dc up --no-start api &&
+  dc cp ./storage-backup/. api:/data/storage &&
+  dc up -d
+```
+
+If the copy in the first block reports `Could not find the file`, no file was ever
+uploaded: run `dc up -d`. After any other failure, or if the numbers
+differ, do not run `dc up`, which recreates the container; fix the cause, rename
+`storage-backup` and run the first block again. Do not delete an existing
+`storage-backup`: after the second block has started, it can be the only copy. If the second block fails, keep
+`storage-backup` and run that block again. Do not run `docker compose down`
+first: it removes the old container and the files with it. The copy also works
+if you had mounted your own volume at the old path. Delete `storage-backup`
+after you have checked that downloads work.
+
 ## Retention
 
 Settings (env vars, days; `0` disables that cutoff):
@@ -169,7 +248,8 @@ Settings (env vars, days; `0` disables that cutoff):
 | `STORAGE_ABANDONED_UPLOAD_RETENTION_HOURS` | 24 | pending uploads older than this many hours (`storage.cleanup`; 0 disables that category) |
 
 The `system.retention_cleanup` builtin job (global, daily 04:00 UTC, enabled
-by default) enforces the day-based cutoffs. Audit rows are append-only and
+by default) enforces the day-based cutoffs above, except
+`API_KEY_RETENTION_DAYS`. Audit rows are append-only and
 kept forever unless the operator explicitly opts into deletion by setting a
 non-zero `AUDIT_LOG_RETENTION_DAYS` — this breaks the ARCHITECTURE.md
 "never updated or deleted" guarantee, so only enable it where a data-
@@ -183,7 +263,7 @@ hard-deletes every key whose `revoked_at` is past the cutoff. That
 hard-delete has no workspace filter, so one run removes rows in every
 workspace of every tenant. The clock runs from `revoked_at`, not from
 `expires_at`: a key revoked by a user starts the window then, and a key
-expired by the job starts when the job revoked it, so nothing is deleted
+expired by the job starts when the job revoked it, so nothing is hard-deleted
 on the day it expires. Each revocation publishes an `apikeys.revoked` event
 and an `apikey.revoked` audit entry with `reason: "expired"` and no actor.
 
@@ -194,27 +274,164 @@ only when it is strictly older than `STORAGE_ABANDONED_UPLOAD_RETENTION_HOURS`,
 and 0 disables that category), ready records whose object is definitively
 absent (dangling), and objects with no file record (orphans), in that order.
 Determination completes before any deletion, so a listing or database failure
-aborts the run with nothing deleted; a per-item failure skips only that item
+aborts the run with nothing deleted. So does a store that holds no object at
+all while ready records exist, which is what an unmounted or wrong directory
+looks like. This does not protect the old records once a new file has been
+uploaded. If the files really are gone, upload any file and the next run removes
+their records. A per-item
+failure skips only that item
 and fails the run. Every run logs removed and skipped counts per category at
 INFO level; individual keys are not logged. No live file can be removed in
 the normal scheduler path: each deletion re-checks its precondition against
 fresh state.
 
+**Give each installation its own storage.** An orphan is any object without a
+file record in this installation's database, whoever created it. The job looks
+at every object under `STORAGE_PREFIX`, or in the whole bucket or directory
+when the prefix is empty. If staging and production share a bucket without
+prefixes, each deletes the other's files on its next run. Use a separate bucket
+or directory for each installation, or a separate prefix for every one of them:
+one installation without a prefix still sees all the others. Prefixes must not
+be nested: `app` also lists and deletes everything under `app/staging/`.
+
+Set `STORAGE_PREFIX` before an installation stores its first file. File records
+hold keys without the prefix, so after adding or changing it the existing files
+are not found, and the job deletes their records. On an S3 installation that
+already has files, disable the job and move the objects under the new prefix
+first. With local storage, moving files under a prefix is not enough, because
+the metadata files also hold the full key. Use a separate `STORAGE_DIR`
+instead, in this order: disable the job, stop the API, copy the whole storage
+directory to the new `STORAGE_DIR`, start the API with it, check that downloads
+work, then enable the job. With an empty new directory the job deletes every
+file record.
+
+An older or new database has no record of newer files, so they are orphans
+too:
+
+- **After restoring a database**, put a full copy of the files in place before
+  starting the API (see Backup / restore below), never an empty bucket or
+  directory: the job deletes the record of every file it cannot find. A
+  restored schedule is already due, so the job runs about 10 seconds after
+  start with the default settings, before you can disable it. Files uploaded
+  after the database backup are orphans and are deleted. To keep them, start
+  with a copy of the storage and disable the job. Keep it disabled until the
+  real storage is connected and you have checked that downloads work.
+- **A new database** needs an empty bucket, directory or `STORAGE_PREFIX`.
+
 ## Backup / restore
 
-- **Managed Postgres** (`DATABASE_URL` set): use the provider's automated
-  backups (e.g. RDS snapshots with point-in-time recovery). For ad-hoc dumps:
-  `pg_dump "$DATABASE_URL" > backup.sql`, restore with `psql "$DATABASE_URL"
-  < backup.sql`.
+A full backup has three parts: the database, the uploaded files and the
+encryption keys.
+
+- **Postgres** (`DATABASE_URL` set): with a managed database, use the
+  provider's automated backups (e.g. RDS snapshots with point-in-time
+  recovery). For ad-hoc dumps, turn the address into one `pg_dump` and `psql`
+  accept: remove `+asyncpg`, and rename the query parameter `ssl` to
+  `sslmode`. Delete any other parameter that only asyncpg knows, such as
+  `prepared_statement_cache_size`, and write `ssl=true` as `sslmode=require` (the command below does that).
+  Use a `pg_dump` that is at least as new as the server, and restore into an
+  empty database:
+
+  ```bash
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
+  pg_dump --no-owner "$DB_URL" > backup.sql.tmp && mv backup.sql.tmp backup.sql
+  ```
+
+  A failed dump leaves an earlier `backup.sql` as it was. To restore, into an
+  empty database:
+
+  ```bash
+  DB_URL=$(printf '%s' "$DATABASE_URL" | sed 's/+asyncpg//; s/\([?&]\)ssl=true/\1sslmode=require/; s/\([?&]\)ssl=/\1sslmode=/')
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    psql -v ON_ERROR_STOP=1 --single-transaction "$DB_URL" < backup.sql
+  else
+    echo 'backup.sql is missing or incomplete: nothing was restored' >&2
+  fi
+  ```
+
+- **Compose stack** (`docker-compose.prod.yml`): its database is reachable only
+  inside the compose network, so run the tools in the `postgres` service. From
+  the repository root:
+
+  ```bash
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  dc exec -T postgres pg_dump --no-owner -U sproutkit sproutkit > backup.sql.tmp &&
+    mv backup.sql.tmp backup.sql
+  ```
+
+  To restore, stop the API and replace the database. `dropdb` deletes the
+  current data:
+
+  ```bash
+  dc() { docker compose -f infra/docker/docker-compose.prod.yml "$@"; }
+  if tail -n 10 backup.sql | grep -qx -- '-- PostgreSQL database dump complete'; then
+    dc stop api &&
+      dc exec -T postgres dropdb --force -U sproutkit sproutkit &&
+      dc exec -T postgres createdb -U sproutkit sproutkit &&
+      dc exec -T postgres psql -v ON_ERROR_STOP=1 --single-transaction -U sproutkit -d sproutkit < backup.sql &&
+      dc up -d
+  else
+    echo 'backup.sql is missing or incomplete: nothing was changed' >&2
+  fi
+  ```
+
+  A failed command stops the block, so the API stays stopped. Put the uploaded
+  files back before you run it.
+
 - **Embedded Postgres** (default dev, data dir from `src/db/embedded.py`):
-  stop the API first (the server owns the data dir), then either `pg_dump -h
-  <socket> backup.sql` or copy the whole data directory. Restore by
-  replaying the dump or putting the directory back before restart.
+  stop the API (the server owns the data dir), then copy the whole data
+  directory. Restore by putting the directory back before restart.
+- **Uploaded files**: back up the bucket (`STORAGE_DRIVER=s3`) or the
+  directory (`STORAGE_DIR`, by default `~/.local/share/sproutkit/storage` of
+  the user that runs the API) together with the database. **Restore the files
+  before starting the API**: the daily `storage.cleanup` job deletes the record
+  of every file it cannot find, and every file that has no record.
 - **SQLite dev DB** (`USE_SQLITE=1`, `apps/api/dev.db`): stop the API, then
   `cp dev.db dev.db.bak`. Restore by copying back.
 - Secrets at rest are Fernet-encrypted: keep `FERNET_KEYS` (and the
   `SECRET_ENCRYPT_VERSION` pointer) with the backup or restored rows cannot
   be decrypted.
+
+### Uploads with more than one API server
+
+With `STORAGE_DRIVER=local`, each API server sees only its own disk. If they do
+not share that directory, files uploaded to one are missing on the others, and
+`storage.cleanup` deletes their records. The Helm chart runs two API pods, so
+it renders only with one of these values:
+
+- `storage.driver: s3`, with `storage.s3.*`. With `existingSecret`, put the
+  `STORAGE_S3_*` keys in that secret instead of `storage.s3`.
+- `storage.existingClaim`: a `ReadWriteMany` PersistentVolumeClaim, mounted in
+  every API pod. The chart does not create it.
+
+A `storage.driver` value overrides `STORAGE_DRIVER` in `existingSecret`. The
+chart cannot read that secret, so set `storage.driver: s3` also when the secret
+already selects S3. With `api.replicas: 1` the chart also renders without either
+value; on local storage, uploaded files are then lost when the pod is recreated.
+
+#### Upgrading an installation that stores uploads in its pods
+
+`helm upgrade` replaces the pods and their files, so copy the files out of every
+API pod first. Disable the `storage.cleanup` job, and keep users from uploading
+until you are done:
+
+```bash
+for pod in $(kubectl get pods -o name \
+  -l app.kubernetes.io/name=sproutkit,app.kubernetes.io/component=api); do
+  kubectl cp "${pod#pod/}:/root/.local/share/sproutkit/storage" "./storage-backup/${pod#pod/}"
+done
+```
+
+Then copy each pod's directory to the new storage:
+
+- S3: upload the contents of `objects/`, whose paths are the object keys, for
+  example `aws s3 cp --recursive storage-backup/<pod>/objects/ s3://<bucket>/`.
+  Add `<STORAGE_PREFIX>/` to the target if you use a prefix that is not already
+  part of those paths.
+- Shared claim: after the upgrade,
+  `kubectl cp storage-backup/<pod>/. <new-api-pod>:/data/storage`.
+
+Check that downloads work, then enable the job again.
 
 ## Release candidate click-through
 

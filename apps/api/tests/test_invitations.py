@@ -1,4 +1,4 @@
-import asyncio  # noqa: E402
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -417,6 +417,29 @@ async def test_notification_unacknowledge_and_filter(app_client):
     assert len(resp.json()) == 1
     assert resp.json()[0]["acknowledged"] is True
 
+    # the one notification is read: each operator spelling selects accordingly
+    for query, count in (
+        ("acknowledged_ne=true", 0),
+        ("filter[acknowledged][ne]=true", 0),
+        ("filter[acknowledged][eq]=true", 1),
+        ("filter[acknowledged_at][isnull]=1", 0),
+        (f"filter[type][in]={notes[0]['type']},other", 1),
+        (f"filter[type][nin]={notes[0]['type']}", 0),
+    ):
+        resp = await client.get(f"/api/v1/notifications?{query}", headers=headers)
+        assert resp.status_code == 200, (query, resp.text)
+        assert len(resp.json()) == count, query
+
+    for query in (
+        "filter[acknowledged][in]=true",
+        "acknowledged_gte=true",
+        "acknowledged_lte=true",
+        "acknowledged_like=true",
+    ):
+        resp = await client.get(f"/api/v1/notifications?{query}", headers=headers)
+        assert resp.status_code == 422, query
+        assert resp.json()["code"] == "query_operator_unsupported", query
+
 
 async def _wait_for_audit(action: str, workspace_id: str, deadline_seconds: float = 5.0) -> list:
     """Poll audit_log_entries — the in-process bus delivers asynchronously, so
@@ -734,6 +757,61 @@ async def test_resend_invitation_route_403s_a_non_manager_recruiter(app_client):
             f"/api/v1/invitations/{invitation_id}/resend", headers=recruiter_headers
         )
         assert resp.status_code == 403, (invitation_id, resp.status_code, resp.text)
+
+
+async def test_non_manager_cannot_invite_into_a_role_above_their_own(app_client):
+    """`member:create` alone must not be a way to hand out the admin role."""
+    client = app_client
+    owner = await register_user(client, "cap-owner@example.com")
+    ws = await create_workspace(client, owner)
+    owner_headers = ws_headers(owner, ws["id"])
+    held = [perms.WORKSPACE_READ, perms.MEMBER_READ, perms.MEMBER_CREATE]
+
+    async def new_role(name: str, permissions: list[str]) -> str:
+        role = await client.post(
+            "/api/v1/roles",
+            json={"name": name, "permissions": permissions},
+            headers=owner_headers,
+        )
+        assert role.status_code == 201, role.text
+        return role.json()["id"]
+
+    async def invite(headers: dict, email: str, role_id: str):
+        return await client.post(
+            "/api/v1/invitations", json={"email": email, "role_id": role_id}, headers=headers
+        )
+
+    async def join(email: str, role_id: str) -> dict:
+        sent = await invite(owner_headers, email, role_id)
+        assert sent.status_code == 201, sent.text
+        member = await register_user(client, email)
+        accepted = await client.post(
+            "/api/v1/invitations/accept",
+            params={"token": sent.json()["token"]},
+            headers=auth_headers(member),
+        )
+        assert accepted.status_code == 200, accepted.text
+        return ws_headers(member, ws["id"])
+
+    roles = (await client.get("/api/v1/roles", headers=owner_headers)).json()
+    admin_id = next(r["id"] for r in roles if r["name"] == "admin")
+    recruiter_id = await new_role("recruiter", held)
+    reader_id = await new_role("reader", [perms.WORKSPACE_READ])
+    # Holds a permission that admin does not.
+    closer_id = await new_role("closer", [perms.WORKSPACE_DELETE])
+
+    recruiter = await join("cap-recruiter@example.com", recruiter_id)
+    refused = await invite(recruiter, "cap-friend@example.com", admin_id)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["code"] == "permission_not_held"
+    allowed = await invite(recruiter, "cap-reader@example.com", reader_id)
+    assert allowed.status_code == 201, allowed.text
+
+    # Managers may already assign any role but owner, so they are not capped here.
+    admin = await join("cap-admin@example.com", admin_id)
+    for email, role_id in (("cap-a@example.com", admin_id), ("cap-c@example.com", closer_id)):
+        sent = await invite(admin, email, role_id)
+        assert sent.status_code == 201, sent.text
 
 
 async def test_revoke_invitation_route_403s_a_non_manager_with_member_delete(app_client):

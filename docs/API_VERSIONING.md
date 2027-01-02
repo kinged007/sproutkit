@@ -26,6 +26,19 @@ as `api_version`.
 
 ## Recorded corrections
 
+- `filter[field][op]=value` on a list route applies `op`. It answered
+  `422 "filter on unknown field"` before. `isnull` and `isnotnull` ignore the
+  value.
+- A filter that a route applies itself answers
+  `422 query_operator_unsupported` for an operator it cannot apply:
+  `archived` on `GET /api/v1/conversations` accepts equality only, `q` there and
+  `search` on `GET /api/v1/admin/users` accept equality and `contains`
+  (`_like`). Before, a suffix such as `archived_ne=true` or `search_ne=x`
+  answered 200 and was read as equality.
+- `acknowledged` on `GET /api/v1/notifications` accepts equality and `ne`.
+  `acknowledged_ne=true` returns the unread notifications; it returned the read
+  ones before. `acknowledged_gte`, `_lte` and `_like` answer
+  `422 query_operator_unsupported`; they answered 200 and were read as equality.
 - `GET /api/v1/jobs/global/{id}/runs` returns `404 "job not found"` for an id
   matching no definition — not `200 []` with `X-Total-Count: 0`.
 - `GET /api/v1/jobs/{id}`, `PATCH /api/v1/jobs/{id}`,
@@ -37,10 +50,14 @@ as `api_version`.
   `POST /api/v1/jobs/{id}/execute`, `GET /api/v1/jobs/{id}/runs`,
   `GET /api/v1/jobs/runs/{id}` and `GET /api/v1/jobs/runs/{id}/logs` answer
   an API-key caller with `403 "deployment administration is not available to
-  API keys"` for every record it may not read: a global one, one outside the
-  key's workspace, and an id matching no record — one answer for all three, so
-  no pair of them tells the key which state produced it. A session caller still
-  gets `404 "job not found"` or `404 "run not found"` for an id matching
+  API keys"` for a global record, one outside the key's workspace, and an id
+  matching no record — one answer for all three, so no pair of them tells the
+  key which state produced it. The cross-workspace case shares that wording on
+  purpose: naming the workspace mismatch would confirm that the id exists. For
+  a record inside its own workspace, a key without the permission the route
+  needs is told which one it lacks (`403 "missing permission: jobs:read"` or
+  `jobs:update`), so it can learn that the id exists there. A session caller
+  still gets `404 "job not found"` or `404 "run not found"` for an id matching
   nothing.
 - `GET /api/v1/auth/oauth/{provider}/callback` returns
   `429 "too many attempts, try again later"` (`rate_limited`, with
@@ -84,10 +101,10 @@ client that has run out can still read its budget and when it recovers.
 `Remaining` counts the request being answered, so it reaches `0` on the last
 accepted call and the next call is rejected.
 
-The charge happens in the access helper, before the handler body: an accepted
-request spends and commits its unit even when the handler later fails, and the
-quota-exceeded `403` is raised before the handler runs, so a refused request
-spends nothing.
+The charge happens in the access helper, before the route's own work: an
+accepted request spends and commits its unit even when that work later fails,
+and the quota-exceeded `403` is raised before the work starts, so a refused
+request spends nothing.
 
 ### Changed meanings
 

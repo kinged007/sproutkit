@@ -16,12 +16,14 @@ trust client input for column names). Total count is returned via the
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import Select
+from sqlalchemy import Boolean, DateTime, Integer, Numeric, Select, String
 from sqlalchemy.sql import ColumnElement
 
+from src.core.dates import ensure_utc
 from src.core.errors import CodedError
 from src.services.profile_helpers import escape_like
 
@@ -36,11 +38,13 @@ _COMPARATORS = {
     "ncontains": lambda c, v: ~c.ilike(f"%{escape_like(str(v))}%", escape="\\"),
     "startswith": lambda c, v: c.ilike(f"{escape_like(str(v))}%", escape="\\"),
     "endswith": lambda c, v: c.ilike(f"%{escape_like(str(v))}", escape="\\"),
-    "in": lambda c, v: c.in_([x for x in v.split(",") if x]),
-    "nin": lambda c, v: ~c.in_([x for x in v.split(",") if x]),
+    "in": lambda c, v: c.in_(v),
+    "nin": lambda c, v: ~c.in_(v),
     "isnull": lambda c, v: c.is_(None),
     "isnotnull": lambda c, v: c.is_not(None),
 }
+_TEXT_OPERATORS = frozenset({"contains", "ncontains", "startswith", "endswith"})
+_ORDER_OPERATORS = frozenset({"gt", "gte", "lt", "lte"})
 
 # simple-rest >= 6 serializes operators as a suffix on the bare field name
 # (e.g. `field_ne=`, `field_like=`); older versions used `filter[field][op]=`.
@@ -71,10 +75,9 @@ class QuerySpec:
     def validate_sort(self) -> None:
         """Reject a direction list that does not line up with the sort list.
 
-        Called by `parse_query`, `apply_query`, and by the routes that sort
-        in their service layer, so a malformed sort query answers the same
-        on every route whether the client wrote `sort[]`/`order[]` or
-        `_sort`/`_order`.
+        Called by `parse_query` and `apply_query`, so a malformed sort query
+        answers the same on every route whether the client wrote
+        `sort[]`/`order[]` or `_sort`/`_order`.
         """
         if len(self.sort_by) != len(self.sort_order):
             by, order = self._sort_param_names()
@@ -85,6 +88,12 @@ class QuerySpec:
 
 class InvalidQuery(CodedError):
     code = "invalid_query"
+
+
+def require_operator(op: str, *allowed: str) -> None:
+    """For a filter a route applies itself, so `apply_query` never sees its operator."""
+    if op not in allowed:
+        raise InvalidQuery(f"unsupported filter operator: {op}", code="query_operator_unsupported")
 
 
 def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
@@ -144,8 +153,8 @@ def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
     spec.sort_order = [o.strip().lower() for o in spec.sort_order]
     # The length guard runs before the direction check so an order-only
     # malformed query answers the length guard in both dialects regardless
-    # of the direction value (#1134). Service-layer routes re-run it after
-    # mutating the spec.
+    # of the direction value (#1134). `apply_query` re-runs it on an
+    # explicit sort.
     spec.validate_sort()
     # `apply_query` reads anything but "desc" as ascending, so a misspelled
     # direction would come back 200 and oldest-first with nothing to notice.
@@ -161,12 +170,8 @@ def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
         if key == "q":
             continue  # cross-field search handled by the caller, not a column filter
         if key.startswith("filter[") and key.endswith("]"):
-            field_name = key[len("filter[") : -1]
-            if field_name.endswith("]"):
-                op, _, inner = field_name.rpartition("[")
-                spec.filters.append((inner, op, value))
-            else:
-                spec.filters.append((field_name, "eq", value))
+            field_name, sep, op = key[len("filter[") : -1].partition("][")
+            spec.filters.append((field_name, op if sep else "eq", value))
         elif key in (
             "offset",
             "limit",
@@ -190,14 +195,46 @@ def parse_query(request: Request, *, max_limit: int = 100) -> QuerySpec:
     return spec
 
 
+_BOOLEANS = {"true": True, "1": True, "false": False, "0": False}
+
+
 def _coerce(column: ColumnElement, value: str) -> Any:
-    """Best-effort type coercion so comparisons work on typed columns."""
-    for candidate in (int, float):
-        try:
-            return candidate(value)
-        except (ValueError, TypeError):
-            continue
+    """Convert a query value to the type of its column.
+
+    The column decides, not the look of the value: Postgres refuses to compare
+    a boolean with text or text with a number, and a workspace may be called
+    "2026". SQLite accepts both, so only Postgres shows the mistake.
+    """
+    try:
+        if isinstance(column.type, Boolean):
+            return _BOOLEANS[value.strip().lower()]
+        if isinstance(column.type, DateTime):
+            return ensure_utc(datetime.fromisoformat(value))
+        if isinstance(column.type, Integer):
+            return int(value)
+        if isinstance(column.type, Numeric):
+            return float(value)
+    except (KeyError, ValueError):
+        raise InvalidQuery(
+            f"invalid value for {column.key}: {value}", code="query_value_invalid"
+        ) from None
     return value
+
+
+def _filter_value(column: ColumnElement, op: str, value: str) -> Any:
+    if op in ("isnull", "isnotnull"):
+        return None  # these compare with nothing
+    if op in ("in", "nin"):
+        return [_coerce(column, item) for item in value.split(",") if item]
+    is_text = op in _TEXT_OPERATORS
+    if (is_text and not isinstance(column.type, String)) or (
+        op in _ORDER_OPERATORS and isinstance(column.type, Boolean)
+    ):
+        raise InvalidQuery(
+            f"operator {op} does not work on field: {column.key}",
+            code="query_operator_unsupported",
+        )
+    return value if is_text else _coerce(column, value)
 
 
 # The common "newest first" list order, for routes that want one.
@@ -226,7 +263,7 @@ def apply_query(
             raise InvalidQuery(
                 f"unsupported filter operator: {op}", code="query_operator_unsupported"
             )
-        stmt = stmt.where(_COMPARATORS[op](column, _coerce(column, value)))
+        stmt = stmt.where(_COMPARATORS[op](column, _filter_value(column, op, value)))
     if spec.ids:
         stmt = stmt.where(model.id.in_(spec.ids))
     # A caller that sent no sort gets the route default whole: a stray
