@@ -19,10 +19,12 @@ API_ROOT = Path(__file__).resolve().parents[1]
 V020_REVISIONS = ("20261122221005", "20261120132303")
 PROJECT_REVISION = "20261205000000"
 
-PROJECT_MIGRATION = f'''"""project migration chained on the v0.2.0 root"""
+# Chained on the current project head, not the root: a project that has added
+# its own migrations would otherwise get a second project head here.
+PROJECT_MIGRATION = '''"""project migration chained on the project head"""
 
-revision = "{PROJECT_REVISION}"
-down_revision = "20261120132303"
+revision = "{revision}"
+down_revision = "{down_revision}"
 branch_labels = None
 depends_on = None
 
@@ -60,6 +62,11 @@ def _versions(db: Path) -> set[str]:
     return {row[0] for row in _query(db, "SELECT version_num FROM alembic_version")}
 
 
+def _heads(db: Path) -> set[str]:
+    out = _ok(_alembic(db, "heads"))
+    return {line.split()[0] for line in out.splitlines() if "(head)" in line}
+
+
 def _tables(db: Path, name: str) -> int:
     return len(_query(db, f"SELECT 1 FROM sqlite_master WHERE type='table' AND name='{name}'"))
 
@@ -83,10 +90,17 @@ def v020_db(tmp_path: Path) -> Path:
     return db
 
 
+def _project_head(tmp_path: Path) -> str:
+    out = _ok(_alembic(tmp_path / "heads.db", "heads"))
+    return next(line.split()[0] for line in out.splitlines() if "(project)" in line)
+
+
 def _chained_ini(tmp_path: Path) -> Path:
     versions = tmp_path / "chained_versions"
     versions.mkdir()
-    (versions / f"{PROJECT_REVISION}_chained.py").write_text(PROJECT_MIGRATION)
+    (versions / f"{PROJECT_REVISION}_chained.py").write_text(
+        PROJECT_MIGRATION.format(revision=PROJECT_REVISION, down_revision=_project_head(tmp_path))
+    )
     text = (API_ROOT / "alembic.ini").read_text()
     text = re.sub(r"(?m)^script_location = .*$", f"script_location = {API_ROOT / 'alembic'}", text)
     text = re.sub(
@@ -103,7 +117,7 @@ def _chained_ini(tmp_path: Path) -> Path:
 def test_v020_database_upgrades_to_current_heads(v020_db: Path) -> None:
     _ok(_alembic(v020_db, "upgrade", "heads"))
 
-    assert set(V020_REVISIONS) <= _versions(v020_db)
+    assert _heads(v020_db) == _versions(v020_db)
     assert _tables(v020_db, "demo_widgets") == 1
     assert _query(v020_db, "SELECT name FROM demo_widgets") == [("kept",)]
 
@@ -131,4 +145,4 @@ def test_fresh_database_creates_demo_widgets_once(tmp_path: Path) -> None:
     _ok(_alembic(db, "upgrade", "heads"))
 
     assert _tables(db, "demo_widgets") == 1
-    assert set(V020_REVISIONS) <= _versions(db)
+    assert _heads(db) == _versions(db)

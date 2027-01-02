@@ -2,23 +2,14 @@
 
 import asyncio
 import logging
-import os
-import shutil
-import tempfile
-import threading
 import uuid
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import timedelta, timezone
 
-import asyncpg
 import pytest
 from sqlalchemy import select, text, update
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.core.dates import ensure_utc, now_utc
-from src.db.base import Base
-from src.db.embedded import _kill_postmaster, embedded_uri
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.jobs.builtin import api_key_cleanup
@@ -31,9 +22,14 @@ from tests.conftest import (
     create_workspace,
     register_user,
     run_job_via_scheduler,
-    wait_for,
     wait_for_audit_action,
     ws_headers,
+)
+from tests.postgres_fixtures import (
+    _raw_dsn,
+    _wait_for_blocked_pid,
+    pg_session_factory,  # noqa: F401
+    postgres_url,  # noqa: F401
 )
 
 
@@ -80,10 +76,13 @@ async def test_non_utc_offset_expiry_stores_the_requested_instant(app_client):
     ws = await create_workspace(client, owner)
     headers = ws_headers(owner, ws["id"])
 
-    # 2027-01-01T14:00+09:00 is the same instant as 2027-01-01T05:00Z.
-    resp = await _create_key(client, headers, body={"expires_at": "2027-01-01T14:00:00+09:00"})
+    requested = now_utc().replace(microsecond=0) + timedelta(days=30)
+    resp = await _create_key(
+        client,
+        headers,
+        body={"expires_at": requested.astimezone(timezone(timedelta(hours=9))).isoformat()},
+    )
     assert resp.status_code == 201, resp.text
-    requested = datetime(2027, 1, 1, 5, 0, tzinfo=UTC)
 
     key = resp.json()
     assert key["expires_at"] == requested.isoformat()
@@ -123,7 +122,8 @@ async def test_create_rejects_past_and_naive_expiry(app_client):
     assert "future" in resp.json()["detail"]
 
     # A naive datetime has no offset, so the instant is ambiguous.
-    resp = await _create_key(client, headers, body={"expires_at": "2027-01-01T00:00:00"})
+    naive = (now_utc() + timedelta(days=30)).replace(tzinfo=None).isoformat()
+    resp = await _create_key(client, headers, body={"expires_at": naive})
     assert resp.status_code == 422
 
 
@@ -395,94 +395,6 @@ async def test_cleanup_job_reports_only_the_keys_it_actually_revoked(
 # fix relies on, observable only here.
 
 
-def _raw_dsn(sqlalchemy_url: str) -> str:
-    return sqlalchemy_url.replace("postgresql+asyncpg://", "postgresql://", 1)
-
-
-def _postgres_reachable(url: str) -> bool:
-    dsn = _raw_dsn(url)
-    ok = False
-
-    def _probe() -> None:
-        nonlocal ok
-
-        async def _ping() -> None:
-            conn = await asyncpg.connect(dsn, timeout=5)
-            try:
-                await conn.execute("SELECT 1")
-            finally:
-                await conn.close()
-
-        try:
-            asyncio.run(_ping())
-            ok = True
-        except Exception:
-            ok = False
-
-    # Own thread: asyncio.run refuses to nest, and this runs beside async fixtures.
-    thread = threading.Thread(target=_probe, daemon=True)
-    thread.start()
-    thread.join(timeout=10)
-    return ok
-
-
-@pytest.fixture(scope="module")
-def postgres_url() -> str:
-    """URL of a throwaway Postgres, or skip when none can be had.
-
-    $TEST_POSTGRES_URL wins when set; otherwise the repo's embedded Postgres
-    (the pgserver path `db-check.sh` uses) starts on a scratch directory, so
-    the existing `api-test` CI job runs this without a database service. The
-    fixture stops the scratch postmaster it started and removes the directory.
-    """
-    override = os.environ.get("TEST_POSTGRES_URL")
-    if override:
-        if not _postgres_reachable(override):
-            pytest.skip(f"TEST_POSTGRES_URL is not reachable: {override}")
-        yield override
-        return
-
-    scratch = Path(tempfile.mkdtemp(prefix="saas-apikey-recheck-pg-"))
-    saved = os.environ.get("EMBEDDED_DB_DIR")
-    os.environ["EMBEDDED_DB_DIR"] = str(scratch)
-    try:
-        url: str | None = None
-        try:
-            url = embedded_uri()
-        except Exception as exc:  # pgserver missing or cannot start on this host
-            pytest.skip(f"postgres unavailable: {exc}")
-        try:
-            yield url
-        finally:
-            # Ours to stop: fast-shutdown the scratch postmaster, then drop the dir.
-            with suppress(Exception):
-                _kill_postmaster()
-            shutil.rmtree(scratch, ignore_errors=True)
-    finally:
-        os.environ.pop("EMBEDDED_DB_DIR", None)
-        if saved is not None:
-            os.environ["EMBEDDED_DB_DIR"] = saved
-
-
-@pytest.fixture
-async def pg_session_factory(postgres_url) -> async_sessionmaker[AsyncSession]:
-    """All tables on the throwaway Postgres, dropped again afterwards.
-
-    Models are the source of truth and render natively on Postgres
-    (StringUUID, src/db/base.py), so create_all is safe; api_keys has no
-    foreign keys, so the test below inserts minimal rows directly.
-    """
-    engine = create_async_engine(postgres_url)
-    try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-    finally:
-        await engine.dispose()
-
-
 class _PostgresRacingCtx(_FakeCtx):
     """Job context over the throwaway Postgres that parks the job mid-run.
 
@@ -530,26 +442,11 @@ class _PostgresRacingCtx(_FakeCtx):
         return getattr(self._session, name)
 
 
-async def _wait_for_blocked_pid(dsn: str, pid: int, timeout_s: float = 10.0) -> bool:
-    """Poll until another backend is blocking `pid`'s current statement.
-
-    True only once the job's UPDATE is parked on the revoker's row lock — the
-    state the recheck fires from. False on timeout, which the test turns into
-    a loud failure instead of a silent pass through the weaker scan-time path.
-    """
-    conn = await asyncpg.connect(dsn, timeout=5)
-    try:
-        return await wait_for(
-            lambda: conn.fetchval("select pg_blocking_pids($1)", pid),
-            timeout_secs=timeout_s,
-            interval=0.05,
-        )
-    finally:
-        await conn.close()
-
-
 async def test_cleanup_job_recheck_survives_a_committed_concurrent_revoke(
-    pg_session_factory, postgres_url, monkeypatch, caplog
+    pg_session_factory,  # noqa: F811
+    postgres_url,  # noqa: F811
+    monkeypatch,
+    caplog,
 ):
     """Postgres only: the UPDATE survives the revoke via lock-then-recheck.
 

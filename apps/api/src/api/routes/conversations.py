@@ -2,20 +2,23 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.api.crud import InvalidQuery, parse_query
+from src.api.crud import InvalidQuery, apply_query, parse_query, require_operator
 from src.api.deps import (
     get_container,
     get_current_user,
     get_current_workspace_id,
+    principal_has_permission,
     require_key_permission,
     require_permission,
     resolve_auth_principal,
 )
-from src.core.permissions import MESSAGE_CREATE, MESSAGE_READ, MESSAGE_UPDATE
+from src.api.errors import ApiError, api_error
+from src.core.permissions import MEMBER_READ, MESSAGE_CREATE, MESSAGE_READ, MESSAGE_UPDATE
 from src.db.session import get_db
+from src.models.conversation import Conversation, Message
 from src.schemas.api import (
     ConversationArchive,
     ConversationCreate,
@@ -29,6 +32,13 @@ from src.services.conversations import (
     ConversationForbidden,
     ConversationNotFound,
     ConversationService,
+    MessageAttachmentsTooMany,
+)
+from src.services.stored_files import (
+    StoredFileConflict,
+    StoredFileNotFound,
+    StoredFileTooLarge,
+    StoredFileTypeNotAllowed,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,7 +46,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
 _CONVERSATION_SORTABLE = {"last_message_at", "created_at", "title"}
+# No column filters: `archived` and `q` are handled by the service, not as columns.
+_CONVERSATION_FILTERABLE: set[str] = set()
 _MESSAGE_SORTABLE = {"created_at"}
+_MESSAGE_FILTERABLE: set[str] = set()
+
+
+def _parse_archived(raw: str | None) -> bool | None:
+    """`?archived=` (or `filter[archived]=`): default False, null-ish means all."""
+    if raw is None:
+        return False
+    lv = raw.strip().lower()
+    if lv in ("true", "1"):
+        return True
+    if lv in ("null", "none", ""):
+        return None
+    return False
 
 
 @router.get("/unread-count")
@@ -54,7 +79,7 @@ async def unread_count(
     try:
         data = await service.get_unread_counts(workspace_id=workspace_id, user_id=user.id)
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     return data
 
 
@@ -69,64 +94,62 @@ async def list_conversations(
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
 ):
-    # Parse pagination/sorting via generic parser
+    # `archived` and `q` are not columns: the service turns them into the
+    # participant join and the cross-field search, so they leave the spec
+    # before `apply_query`, which rejects any filter not in the allowlist.
+    archived_raw: str | None = None
+    q: str | None = None
+    column_filters = []
     try:
         spec = parse_query(request)
-        spec.validate_sort()
-        # Validate sort fields
-        for s in spec.sort_by:
-            if s not in _CONVERSATION_SORTABLE:
-                raise InvalidQuery(f"sort on unknown field: {s}")
-    except InvalidQuery as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
-
-    # archived filter: support ?archived=true|false, default false;
-    # also support filter syntax archived=true
-    q_params = request.query_params
-    archived_raw = q_params.get("archived")
-    # Also check spec.filters for archived (simple-rest style)
-    for fname, _op, value in spec.filters:
-        if fname == "archived":
-            archived_raw = value
-    if archived_raw is None:
-        archived = False
-    else:
-        lv = archived_raw.strip().lower()
-        if lv in ("true", "1"):
-            archived = True
-        elif lv in ("false", "0"):
-            archived = False
-        elif lv in ("null", "none", ""):
-            archived = None
-        else:
-            # parse_query already validated filter op eq, but treat as bool
-            archived = lv == "true"
-
-    q = q_params.get("q")
-    if q is None:
-        for fname, _op, value in spec.filters:
-            if fname == "q":
+        for fname, op, value in spec.filters:
+            if fname == "archived":
+                require_operator(op, "eq")
+                archived_raw = value
+            elif fname == "q":
+                require_operator(op, "eq", "contains")
                 q = value
-
-    sort_by = spec.sort_by[0] if spec.sort_by else "last_message_at"
-    sort_order = spec.sort_order[0] if spec.sort_order else "desc"
+            else:
+                column_filters.append((fname, op, value))
+    except InvalidQuery as exc:
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
+    spec.filters = column_filters
+    # `parse_query` skips a bare `?q=` (cross-field search is the caller's).
+    q = request.query_params.get("q", q)
+    archived = _parse_archived(archived_raw)
 
     service = ConversationService(db, container.bus)
+    stmt = service.conversation_list_stmt(
+        user_id=user.id, workspace_id=workspace_id, archived=archived, q=q
+    )
+    # Ties on the requested column order by `created_at` before `apply_query`'s `id`.
+    if spec.sort_by and "created_at" not in spec.sort_by:
+        spec.sort_by.append("created_at")
+        spec.sort_order.append(spec.sort_order[-1])
     try:
-        items, total = await service.list_conversations(
+        stmt = apply_query(
+            stmt,
+            Conversation,
+            spec,
+            sortable=_CONVERSATION_SORTABLE,
+            filterable=_CONVERSATION_FILTERABLE,
+        )
+    except InvalidQuery as exc:
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
+    if not spec.sort_by:
+        stmt = stmt.order_by(*ConversationService.DEFAULT_ORDER)
+    try:
+        items, total = await service.conversation_page(
+            stmt,
             workspace_id=workspace_id,
             user_id=user.id,
-            archived=archived,
-            q=q,
             offset=spec.offset,
             limit=spec.limit,
-            sort_by=sort_by,
-            sort_order=sort_order,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
 
     response.headers["X-Total-Count"] = str(total)
     return items
@@ -151,12 +174,15 @@ async def create_conversation(
             title=body.title,
             participant_user_ids=body.participant_user_ids,
             initial_message=body.initial_message,
+            creator_has_member_read=await principal_has_permission(
+                db, principal, workspace_id, MEMBER_READ
+            ),
             ip_address=request.client.host if request.client else None,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     # Return conversation with first_message embedded for client convenience;
     # dataProvider will read top-level id.
     conv["first_message"] = msg
@@ -179,9 +205,9 @@ async def get_conversation(
             workspace_id=workspace_id, conversation_id=conversation_id, user_id=user.id
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     return data
 
 
@@ -198,7 +224,9 @@ async def update_conversation(
     container=Depends(get_container),
 ):
     if body.title is None:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "title is required")
+        raise ApiError(
+            status.HTTP_400_BAD_REQUEST, "title is required", code="conversation_title_required"
+        )
     service = ConversationService(db, container.bus)
     try:
         data = await service.rename(
@@ -210,11 +238,11 @@ async def update_conversation(
             ip_address=request.client.host if request.client else None,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return data
 
 
@@ -240,11 +268,11 @@ async def update_participants(
             participant_user_ids=body.participant_user_ids,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return data
 
 
@@ -268,11 +296,11 @@ async def mark_read(
             last_read_message_id=body.last_read_message_id,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return data
 
 
@@ -294,11 +322,11 @@ async def mark_unread(
             user_id=user.id,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return data
 
 
@@ -322,11 +350,11 @@ async def archive_conversation(
             archived=body.archived,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return data
 
 
@@ -342,33 +370,34 @@ async def list_messages(
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
 ):
-    try:
-        spec = parse_query(request)
-        spec.validate_sort()
-        for s in spec.sort_by:
-            if s not in _MESSAGE_SORTABLE:
-                raise InvalidQuery(f"sort on unknown field: {s}")
-    except InvalidQuery as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
-    sort_by = spec.sort_by[0] if spec.sort_by else "created_at"
-    sort_order = spec.sort_order[0] if spec.sort_order else "asc"
     service = ConversationService(db, container.bus)
     try:
-        items, total = await service.list_messages(
+        spec = parse_query(request)
+        stmt = apply_query(
+            service.message_list_stmt(conversation_id),
+            Message,
+            spec,
+            sortable=_MESSAGE_SORTABLE,
+            filterable=_MESSAGE_FILTERABLE,
+            default_sort=(("created_at", "asc"),),
+        )
+    except InvalidQuery as exc:
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
+    try:
+        items, total = await service.message_page(
+            stmt,
             workspace_id=workspace_id,
             conversation_id=conversation_id,
             user_id=user.id,
             offset=spec.offset,
             limit=spec.limit,
-            sort_by=sort_by,
-            sort_order=sort_order,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     response.headers["X-Total-Count"] = str(total)
     return items
 
@@ -393,12 +422,23 @@ async def send_message(
             sender=user,
             body=body.body,
             mentioned_user_ids=body.mentioned_user_ids,
+            attachment_file_ids=body.attachment_file_ids,
             ip_address=request.client.host if request.client else None,
         )
+    except MessageAttachmentsTooMany as exc:
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
+    except StoredFileNotFound as exc:
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
+    except StoredFileConflict as exc:
+        raise api_error(status.HTTP_409_CONFLICT, exc) from None
+    except StoredFileTypeNotAllowed as exc:
+        raise api_error(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, exc) from None
+    except StoredFileTooLarge as exc:
+        raise api_error(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, exc) from None
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except ConversationNotFound as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     except ConversationError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        raise api_error(status.HTTP_400_BAD_REQUEST, exc) from None
     return msg

@@ -7,11 +7,11 @@ NATS or the in-process delivery machinery.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 
 import pytest
 
-from src.core.dates import iso_or_none
+from src.core.dates import iso_or_none, now_utc
 from src.db.session import SessionFactory
 from src.events.subjects import Subjects
 from src.services.api_keys import ApiKeyService
@@ -156,6 +156,32 @@ async def test_workspace_update_emits_audit_only_when_changed(bus, owner):
         # this is not a change and emits nothing.
         await service.update_workspace(workspace.id, name="  Acme Renamed  ", actor=owner)
     assert bus.events == []  # no change → no event
+
+
+async def test_workspace_default_locale_change_is_audited(bus, owner):
+    workspace = await _create_workspace(bus, owner.id, slug="acme-loc")
+    bus.events.clear()
+    async with SessionFactory() as session:
+        await WorkspaceService(session, bus).update_workspace(
+            workspace.id, default_locale="en", actor=owner
+        )
+    assert bus.actions() == ["workspace.updated"]
+    assert bus.audit()[0][0]["details"] == {"default_locale": {"from": None, "to": "en"}}
+
+    bus.events.clear()
+    async with SessionFactory() as session:
+        service = WorkspaceService(session, bus)
+        # Not passed: unchanged, so no event.
+        await service.update_workspace(workspace.id, name="Acme Corp", actor=owner)
+        # Same value: no change, no event.
+        await service.update_workspace(workspace.id, default_locale="en", actor=owner)
+    assert bus.events == []
+
+    async with SessionFactory() as session:
+        await WorkspaceService(session, bus).update_workspace(
+            workspace.id, default_locale=None, actor=owner
+        )
+    assert bus.audit()[0][0]["details"] == {"default_locale": {"from": "en", "to": None}}
 
 
 async def test_workspace_delete_emits_audit(bus, owner):
@@ -420,13 +446,14 @@ async def test_api_key_created_event_expiry_is_offset_aware(bus, owner):
     """`apikey.created` publishes the exact expiry string, or None for a key
     without one."""
     workspace = await _create_workspace(bus, owner.id, slug="acme8")
+    expires_at = now_utc() + timedelta(days=30)
     async with SessionFactory() as session:
         await ApiKeyService(session, bus).create_api_key(
             workspace_id=workspace.id,
             name="ci-key",
             permissions=["workspace:read"],
             actor=owner,
-            expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+            expires_at=expires_at,
         )
         await ApiKeyService(session, bus).create_api_key(
             workspace_id=workspace.id,
@@ -436,7 +463,7 @@ async def test_api_key_created_event_expiry_is_offset_aware(bus, owner):
         )
 
     published = [payload["expires_at"] for payload, _, _ in bus.by_subject(Subjects.APIKEY_CREATED)]
-    assert published == ["2027-01-01T00:00:00+00:00", None]
+    assert published == [expires_at.isoformat(), None]
 
 
 def test_api_key_expiry_payload_normalizes_a_naive_attribute():

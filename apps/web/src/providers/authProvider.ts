@@ -11,8 +11,10 @@ import {
   setActiveWorkspaceId,
 } from "../utils/storage";
 import { postCredentials } from "../utils/credentialPost";
+import { detailMessage } from "../utils/errorMessage";
 import { clearAllCaches, queryClient } from "./queryClient";
-import { sameOriginPath } from "../lib/sameOriginPath.ts";
+import { resolveAfterAuthRedirect } from "../lib/postAuthLanding.ts";
+import { projectLandingPath } from "../project/landing";
 import type { Identity } from "../types";
 
 const post = async (path: string, body: unknown) => {
@@ -25,11 +27,11 @@ const post = async (path: string, body: unknown) => {
   if (!resp.ok) {
     const detail = (await resp.json().catch(() => null))?.detail;
     // Preserve structured details (e.g. the 2FA challenge object) for callers
-    // that branch on them; string details stay plain messages.
+    // that branch on them; string details and 422 validation lists become
+    // readable text, so raw Pydantic JSON never reaches the page.
+    const isObject = typeof detail === "object" && detail !== null && !Array.isArray(detail);
     throw new Error(
-      typeof detail === "string" || detail == null
-        ? detail || `request failed (${resp.status})`
-        : JSON.stringify(detail),
+      isObject ? JSON.stringify(detail) : (detailMessage(detail) ?? `request failed (${resp.status})`),
     );
   }
   return resp.status === 204 ? null : resp.json();
@@ -57,9 +59,10 @@ export async function seedWorkspace(identity: Identity): Promise<void> {
 /**
  * Where a freshly authenticated user lands: the pending invitation accept
  * page when they arrived from an invite link, the destination the auth guard
- * recorded when it denied them, the dashboard otherwise.
+ * recorded when it denied them, the project landing hook otherwise, the
+ * dashboard last.
  */
-export const afterAuthRedirect = () => {
+export const afterAuthRedirect = async (): Promise<string> => {
   // A pending invitation outranks the recorded destination: the invite is an
   // explicit, expiring, one-shot action, and skipping it would leave its token
   // stored to hijack the next sign-in.
@@ -68,12 +71,15 @@ export const afterAuthRedirect = () => {
     // The destination is not being honoured, so drop it — a later sign-in must
     // not land on a page this session never reached.
     returnToStore.clear();
-    return `/invitations/accept?token=${encodeURIComponent(token)}`;
   }
   // take() consumes the destination, so one this guard rejects cannot be
   // replayed by a later sign-in either.
-  const dest = returnToStore.take();
-  return (dest && sameOriginPath(dest)) || "/";
+  const recordedDest = token ? null : returnToStore.take();
+  return resolveAfterAuthRedirect({
+    invitationToken: token,
+    recordedDest,
+    hook: projectLandingPath,
+  });
 };
 
 export const authProvider: AuthProvider = {
@@ -120,7 +126,7 @@ export const authProvider: AuthProvider = {
       } catch {
         identityStore.clear();
       }
-      return { success: true, redirectTo: afterAuthRedirect() };
+      return { success: true, redirectTo: await afterAuthRedirect() };
     } catch (error) {
       return { success: false, error: error as Error };
     }
@@ -155,7 +161,7 @@ export const authProvider: AuthProvider = {
       } catch {
         identityStore.clear();
       }
-      return { success: true, redirectTo: afterAuthRedirect() };
+      return { success: true, redirectTo: await afterAuthRedirect() };
     } catch (error) {
       return { success: false, error: error as Error };
     }
@@ -163,7 +169,15 @@ export const authProvider: AuthProvider = {
 
   logout: async () => {
     if (tokenStore.getAccess()) {
-      post("/auth/logout", {}).catch(() => null);
+      // Await the server revocation: without a marker to hide a failed
+      // sign-out, the next boot would silently restore the live cookie
+      // session. On failure the sign-out has not happened — surface it and
+      // keep the local session (PC2-02 pinned observable).
+      try {
+        await post("/auth/logout", {});
+      } catch (error) {
+        return { success: false, error: error as Error };
+      }
     }
     cancelPendingRefresh();
     // Read the user id BEFORE clearing: the selection is keyed per user, so
@@ -189,8 +203,6 @@ export const authProvider: AuthProvider = {
 
   onError: async (error) => {
     if ((error as { statusCode?: number })?.statusCode === 401) {
-      // tokenStore.clear() also drops the signed-in marker, so the next
-      // check() short-circuits instead of retrying a dead session.
       tokenStore.clear();
       setActiveWorkspaceId(null);
       clearAllCaches(queryClient);

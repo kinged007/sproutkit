@@ -13,6 +13,7 @@ export const IDENTITY: Identity = {
     custom_data: {},
   },
   is_superuser: true,
+  password_set: true,
   permissions: ["*"],
   workspaces: [{ id: "ws-1", name: "Acme Corp", slug: "acme-corp", role: "owner" }],
   single_workspace: true,
@@ -31,9 +32,11 @@ export const ACCESS_TOKEN = [
  * the backend's capped pages; `/auth/config` must report registration_enabled,
  * or RegisterPage bounces to /login.
  *
- * The returned `signIn()` flips the mocked session mid-test, for flows that
- * start signed out and end signed in (the sign-in round trip). Specs that do
- * not need it ignore the return value.
+ * The returned `signIn()` flips the mocked session mid-test; specs with a
+ * custom credential route (e.g. a 2FA verify override) call it inside that
+ * route handler, on success only. Plain password sign-in needs no flip:
+ * `mockApi` establishes the session on `POST /auth/login`, like the real
+ * cookie. Specs that do not need it ignore the return value.
  */
 export async function mockApi(
   page: Page,
@@ -78,6 +81,14 @@ export async function mockApi(
       session.signedIn = true;
       return reply(200, { access_token: ACCESS_TOKEN, token_type: "bearer" });
     }
+    if (pathname.endsWith("/auth/login")) {
+      // Pinned to mockApi's generic handler only (PC2-03): the password POST
+      // establishes the session, so a boot re-check on /login before the
+      // form is submitted cannot restore it. mockApiTwoFactor's challenge
+      // route for this path must not set the session.
+      session.signedIn = true;
+      return reply(200, { access_token: ACCESS_TOKEN, token_type: "bearer" });
+    }
     if (pathname.endsWith("/auth/config")) {
       return reply(200, {
         registration_enabled: true,
@@ -86,7 +97,12 @@ export async function mockApi(
         providers: [],
       });
     }
-    if (pathname.endsWith("/auth/logout")) return route.fulfill({ status: 204, body: "" });
+    if (pathname.endsWith("/auth/logout")) {
+      // The revocation ends the cookie session too: a later boot refresh
+      // must be rejected, exactly like the real backend.
+      session.signedIn = false;
+      return route.fulfill({ status: 204, body: "" });
+    }
     if (revokeOn.some((suffix) => pathname.endsWith(suffix))) {
       // One-shot: the replay after sign-in must get a 200 or the destination
       // page itself bounces straight back to /login.
@@ -130,66 +146,20 @@ export async function mockApi(
     if (Object.prototype.hasOwnProperty.call(lists, resource)) return replyList(lists[resource]);
     return replyList([]);
   });
-  // The auth check only refreshes when the signed-in marker is set, so seed
-  // it before any app code runs — ONCE: later loads must see the live marker
-  // (forceLogout's clear or a sign-in's set), not a stale re-seed that would
-  // silently restore a session the test flipped off.
-  await page.addInitScript(
-    ({ hasSession }) => {
-      if (window.localStorage.getItem("tf_e2e_seeded") !== null) return;
-      window.localStorage.setItem("tf_e2e_seeded", "1");
-      window.localStorage.setItem("tf_has_session", hasSession ? "1" : "0");
-    },
-    { hasSession: signedIn },
-  );
   return { signIn: () => void (session.signedIn = true) };
 }
 
 /**
- * Same session mocks with the two 2FA endpoints added: password sign-in is
- * answered with a `2fa_required` challenge and `/auth/2fa/login` accepts any
- * code and establishes the session. Separate from `mockApi` because its route
- * for `/auth/login` would turn the plain sign-in helper into a challenge loop.
+ * `mockApi` with a 2FA challenge in front of the session: password sign-in is
+ * answered with `2fa_required`, and `/auth/2fa/login` accepts any code and
+ * establishes the session. Only the two sign-in routes differ; Playwright gives
+ * a request to the route registered last, so they win over `mockApi`'s own.
  */
 export async function mockApiTwoFactor(
   page: Page,
-  { signedIn, revokeOn = [] }: { signedIn: boolean; revokeOn?: string[] },
+  options: { signedIn: boolean; revokeOn?: string[] },
 ) {
-  const session = { signedIn };
-  const revocations = new Set<string>();
-  await page.route("**/api/v1/**", async (route) => {
-    const reply = (status: number, body: unknown) =>
-      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    const { pathname } = new URL(route.request().url());
-    if (pathname.endsWith("/auth/refresh")) {
-      if (!session.signedIn) return reply(401, { detail: "No refresh token" });
-      return reply(200, { access_token: ACCESS_TOKEN, token_type: "bearer" });
-    }
-    if (pathname.endsWith("/auth/me")) {
-      if (!session.signedIn) return reply(401, { detail: "Not authenticated" });
-      return reply(200, IDENTITY);
-    }
-    if (pathname.endsWith("/auth/config")) {
-      return reply(200, {
-        registration_enabled: true,
-        password_enabled: true,
-        oauth_enabled: false,
-        providers: [],
-      });
-    }
-    if (pathname.endsWith("/auth/logout")) return route.fulfill({ status: 204, body: "" });
-    if (revokeOn.some((suffix) => pathname.endsWith(suffix)) && !revocations.has(pathname)) {
-      session.signedIn = false;
-      revocations.add(pathname);
-      return reply(401, { detail: "session revoked" });
-    }
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      headers: { "x-total-count": "0" },
-      body: "[]",
-    });
-  });
+  const session = await mockApi(page, options);
   // Password sign-in challenges 2FA; the verify call establishes the session.
   await page.route("**/api/v1/auth/login", async (route) =>
     route.fulfill({
@@ -201,21 +171,12 @@ export async function mockApiTwoFactor(
     }),
   );
   await page.route("**/api/v1/auth/2fa/login", async (route) => {
-    session.signedIn = true;
+    session.signIn();
     return route.fulfill({
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({ access_token: ACCESS_TOKEN, token_type: "bearer" }),
     });
   });
-  // Seed-once — see mockApi.
-  await page.addInitScript(
-    ({ hasSession }) => {
-      if (window.localStorage.getItem("tf_e2e_seeded") !== null) return;
-      window.localStorage.setItem("tf_e2e_seeded", "1");
-      window.localStorage.setItem("tf_has_session", hasSession ? "1" : "0");
-    },
-    { hasSession: signedIn },
-  );
-  return { signIn: () => void (session.signedIn = true) };
+  return session;
 }

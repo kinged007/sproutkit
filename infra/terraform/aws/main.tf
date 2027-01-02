@@ -2,7 +2,8 @@
 #
 # Usage:
 #   terraform init
-#   terraform plan -var="domain=sproutkit.example.com" -var="secret_key=..." -var="fernet_keys=..."
+#   terraform plan -var="domain=sproutkit.example.com" -var="secret_key=..." -var="fernet_keys=..." \
+#     -var="storage_s3_bucket=..." -var="storage_s3_access_key_id=..." -var="storage_s3_secret_access_key=..."
 #   terraform apply
 #
 # Creates: VPC + EKS cluster + node group, then installs the SproutKit Helm
@@ -26,6 +27,18 @@ variable "secret_key" {
 
 variable "fernet_keys" {
   description = "Fernet encryption key (generate: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+}
+
+variable "storage_s3_bucket" {
+  description = "Existing S3 bucket for uploaded files"
+}
+
+variable "storage_s3_access_key_id" {
+  description = "Access key of an IAM user allowed to read, write, list and delete in the bucket"
+}
+
+variable "storage_s3_secret_access_key" {
+  sensitive = true
 }
 
 variable "eks_version" {
@@ -103,6 +116,11 @@ resource "kubernetes_secret" "sproutkit_secrets" {
     FERNET_KEYS  = var.fernet_keys
     DATABASE_URL = "postgresql+asyncpg://sproutkit:change-me@sproutkit-postgres.sproutkit.svc.cluster.local:5432/sproutkit"
     NATS_URL     = "nats://sproutkit-nats.sproutkit.svc.cluster.local:4222"
+
+    STORAGE_S3_BUCKET            = var.storage_s3_bucket
+    STORAGE_S3_REGION            = var.region
+    STORAGE_S3_ACCESS_KEY_ID     = var.storage_s3_access_key_id
+    STORAGE_S3_SECRET_ACCESS_KEY = var.storage_s3_secret_access_key
   }
 }
 
@@ -119,6 +137,8 @@ resource "helm_release" "sproutkit" {
       apiTag: latest
       webTag: latest
     existingSecret: sproutkit-secrets
+    storage:
+      driver: s3
     corsOrigins: "https://${var.domain}"
     frontendUrl: "https://${var.domain}"
     ingress:

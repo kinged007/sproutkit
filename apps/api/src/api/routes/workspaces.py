@@ -3,7 +3,7 @@ from __future__ import annotations
 import json as _json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from src.api.deps import (
     require_session_user,
     resolve_auth_principal,
 )
+from src.api.errors import ApiError, api_error
 from src.core.permissions import AUDIT_READ, WORKSPACE_DELETE, WORKSPACE_READ, WORKSPACE_UPDATE
 from src.db.session import get_db
 from src.models.workspace import ACTIVE_MEMBERSHIP_STATUSES, Workspace, WorkspaceMember
@@ -42,19 +43,27 @@ router = APIRouter(prefix="/workspaces", tags=["workspaces"])
 async def search_workspace(
     q: str,
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     workspace_id: str = Depends(get_current_workspace_id),
     _=Depends(require_permission(WORKSPACE_READ)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
 ):
     if not q or not q.strip() or len(q.strip()) < 2 or len(q.strip()) > 200:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "q must be 2-200 characters")
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "q must be 2-200 characters",
+            code="search_query_invalid",
+        )
     try:
         return await SearchExportService(db, container.bus).search(
-            workspace_id=workspace_id, user_id=user.id, q=q.strip()
+            workspace_id=workspace_id,
+            user_id=user.id,
+            q=q.strip(),
+            key_permissions=principal.api_key.permissions if principal.api_key else None,
         )
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
 
 
 @router.get("/export/resources")
@@ -80,20 +89,22 @@ async def export_workspace(
     resource: str = "members",
 ):
     if format not in ("json", "csv"):
-        raise HTTPException(
+        raise ApiError(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             f"unknown format: {format} (choose from csv, json)",
+            code="export_format_unknown",
         )
     service = SearchExportService(db, container.bus)
     try:
         bundle = await service.export_json(workspace_id=workspace_id, user_id=user.id)
     except ConversationForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     if format == "csv":
         if resource not in CSV_RESOURCES:
-            raise HTTPException(
+            raise ApiError(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 f"unknown resource: {resource} (choose from {', '.join(sorted(CSV_RESOURCES))})",
+                code="export_resource_unknown",
             )
         body = service.export_csv(bundle, resource)
         filename = f"workspace-{workspace_id}-{resource}.csv"
@@ -133,7 +144,9 @@ async def list_workspaces(
         # API keys are workspace-scoped: surface exactly the key's workspace.
         workspace = await service.get_workspace(workspace_id)
         if workspace is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "workspace not found")
+            raise ApiError(
+                status.HTTP_404_NOT_FOUND, "workspace not found", code="workspace_not_found"
+            )
         membership = await service.get_membership(workspace_id, user.id)
         role = membership[1] if membership else None
         response.headers["X-Total-Count"] = "1"
@@ -164,7 +177,7 @@ async def list_workspaces(
             stmt, Workspace, spec, sortable=_WORKSPACE_SORTABLE, filterable=_WORKSPACE_FILTERABLE
         )
     except InvalidQuery as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
+        raise api_error(status.HTTP_422_UNPROCESSABLE_ENTITY, exc) from None
     count = await db.execute(select(func.count()).select_from(stmt.order_by(None).subquery()))
     total = count.scalar_one()
     if not spec.sort_by:
@@ -172,6 +185,8 @@ async def list_workspaces(
     stmt = stmt.offset(spec.offset).limit(spec.limit)
     rows = await db.execute(stmt)
     memberships = await service.list_workspaces(user.id)
+    # Both queries return active memberships only, so `.get()` below can miss only
+    # when a membership ends between them.
     roles_by_ws = {w.id: role.name for w, role, _ in memberships}
     joined_by_ws = {w.id: m.created_at for w, _, m in memberships}
     perms_by_ws = {w.id: role.permissions for w, role, _ in memberships}
@@ -199,7 +214,11 @@ async def create_workspace(
     if principal.api_key is not None:
         # API keys are workspace-scoped by definition; creating a brand-new
         # workspace is outside their scope and requires an interactive session.
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "api keys cannot create workspaces")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "api keys cannot create workspaces",
+            code="api_key_not_allowed",
+        )
     service = WorkspaceService(db, container.bus)
     try:
         workspace = await service.create_workspace(
@@ -210,9 +229,9 @@ async def create_workspace(
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except WorkspaceError as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+        raise api_error(status.HTTP_409_CONFLICT, exc) from None
     return workspace_to_dict(workspace, role="owner")
 
 
@@ -227,7 +246,7 @@ async def get_workspace(
     service = WorkspaceService(db)
     workspace = await service.get_workspace(workspace_id)
     if workspace is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "workspace not found")
+        raise ApiError(status.HTTP_404_NOT_FOUND, "workspace not found", code="workspace_not_found")
     membership = await service.get_membership(workspace_id, user.id)
     role = membership[1] if membership else None
     return workspace_to_dict(workspace, role=role.name if role else None)
@@ -245,19 +264,23 @@ async def update_workspace(
     container=Depends(get_container),
 ):
     service = WorkspaceService(db, container.bus)
+    optional = {}
+    if "default_locale" in body.model_fields_set:
+        optional["default_locale"] = body.default_locale
     try:
         workspace = await service.update_workspace(
             workspace_id,
             name=body.name,
             description=body.description,
             onboarding_enabled=body.onboarding_enabled,
+            **optional,
             actor=user,
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except WorkspaceError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     return workspace_to_dict(workspace)
 
 
@@ -280,11 +303,11 @@ async def transfer_ownership(
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except WorkspaceConflict as exc:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+        raise api_error(status.HTTP_409_CONFLICT, exc) from None
     except WorkspaceError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
     return {"id": member.id, "user_id": member.user_id, "role_id": member.role_id}
 
 
@@ -306,9 +329,9 @@ async def delete_workspace(
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except WorkspaceError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None
 
 
 @router.delete("/{workspace_id}/membership", status_code=204)
@@ -326,7 +349,11 @@ async def leave_workspace(
         # Leaving ends a user's own membership; API keys hold no membership
         # of their own (the row found would be the key owner's), so they
         # cannot walk away from a workspace like a session user can.
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "api keys cannot leave workspaces")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "api keys cannot leave workspaces",
+            code="api_key_not_allowed",
+        )
     try:
         await WorkspaceService(db, container.bus).leave_workspace(
             workspace_id,
@@ -334,9 +361,8 @@ async def leave_workspace(
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
+        raise api_error(status.HTTP_403_FORBIDDEN, exc) from None
     except WorkspaceError as exc:
-        msg = str(exc)
-        if msg == "owners cannot leave the workspace":
-            raise HTTPException(status.HTTP_409_CONFLICT, msg) from None
-        raise HTTPException(status.HTTP_404_NOT_FOUND, msg) from None
+        if exc.code == "workspace_owner_cannot_leave":
+            raise api_error(status.HTTP_409_CONFLICT, exc) from None
+        raise api_error(status.HTTP_404_NOT_FOUND, exc) from None

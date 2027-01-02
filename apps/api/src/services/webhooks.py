@@ -12,6 +12,7 @@ dedupe on `X-Webhook-Delivery` / `event_id`.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -20,6 +21,7 @@ import logging
 import secrets
 import urllib.parse
 import uuid
+from collections.abc import Iterator
 from datetime import timedelta
 
 import httpx
@@ -27,6 +29,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.dates import ensure_utc, iso_or_none, now_utc
+from src.core.errors import CodedError
 from src.events.bus import EventBus
 from src.events.webhook_events import webhook_event_for_subject, webhook_event_names
 from src.models.webhook import WebhookDelivery, WebhookDeliveryStatus, WebhookSubscription
@@ -40,6 +43,10 @@ DELIVERY_HEADER = "X-Webhook-Delivery"
 TIMESTAMP_HEADER = "X-Webhook-Timestamp"
 
 DELIVERY_TIMEOUT_SECONDS = 10.0
+# How long a claimed delivery belongs to the replica sending it. If that process
+# stops before it records the outcome, the delivery becomes due again after this.
+# Well above any normal attempt, so a slow receiver does not get a second copy.
+CLAIM_LEASE_SECONDS = 300.0
 MAX_ATTEMPTS = 6
 # Backoff after attempt N (1-based): 1m, 5m, 30m, 2h, 12h. Attempt 6 is the
 # last; failing it exhausts the delivery instead of scheduling a retry.
@@ -83,18 +90,18 @@ def validate_url(url: str, *, allow_private: bool = False) -> str:
     from src.settings import settings
 
     if len(url) > MAX_URL_LENGTH:
-        raise WebhookError(f"url exceeds {MAX_URL_LENGTH} characters")
+        raise WebhookError(f"url exceeds {MAX_URL_LENGTH} characters", code="webhook_url_too_long")
     try:
         parsed = urllib.parse.urlparse(url)
     except ValueError as exc:
-        raise WebhookError(f"invalid url: {exc}") from None
+        raise WebhookError(f"invalid url: {exc}", code="webhook_url_invalid") from None
     if parsed.scheme not in ("http", "https"):
-        raise WebhookError("url must use http or https")
+        raise WebhookError("url must use http or https", code="webhook_url_scheme_invalid")
     if settings.environment == "production" and parsed.scheme != "https":
-        raise WebhookError("url must use https in production")
+        raise WebhookError("url must use https in production", code="webhook_url_https_required")
     host = parsed.hostname or ""
     if not host:
-        raise WebhookError("url must include a host")
+        raise WebhookError("url must include a host", code="webhook_url_host_required")
     if not allow_private:
         try:
             addr = ipaddress.ip_address(host)
@@ -103,7 +110,9 @@ def validate_url(url: str, *, allow_private: bool = False) -> str:
             lowered = host.lower()
             blocked = lowered in ("localhost",) or lowered.endswith((".local", ".internal"))
         if blocked:
-            raise WebhookError("url targets a private or loopback address")
+            raise WebhookError(
+                "url targets a private or loopback address", code="webhook_url_private_address"
+            )
     return url
 
 
@@ -111,12 +120,14 @@ def validate_events(events: list[str]) -> list[str]:
     known = set(webhook_event_names())
     unknown = [e for e in events if e not in known]
     if unknown:
-        raise WebhookError(f"unknown event types: {', '.join(unknown)}")
+        raise WebhookError(
+            f"unknown event types: {', '.join(unknown)}", code="webhook_event_unknown"
+        )
     return sorted(set(events))
 
 
-class WebhookError(Exception):
-    pass
+class WebhookError(CodedError):
+    code = "webhook_error"
 
 
 def subscription_to_dict(s: WebhookSubscription) -> dict:
@@ -164,10 +175,10 @@ class WebhookService:
         try:
             uuid.UUID(subscription_id)
         except ValueError:
-            raise WebhookError("webhook subscription not found") from None
+            raise WebhookError("webhook subscription not found", code="webhook_not_found") from None
         sub = await self._session.get(WebhookSubscription, subscription_id)
         if sub is None or sub.workspace_id != workspace_id:
-            raise WebhookError("webhook subscription not found")
+            raise WebhookError("webhook subscription not found", code="webhook_not_found")
         return sub
 
     async def list_subscriptions(self, workspace_id: str) -> list[WebhookSubscription]:
@@ -267,16 +278,20 @@ class WebhookService:
         try:
             uuid.UUID(delivery_id)
         except ValueError:
-            raise WebhookError("webhook delivery not found") from None
+            raise WebhookError(
+                "webhook delivery not found", code="webhook_delivery_not_found"
+            ) from None
         delivery = await self._session.get(WebhookDelivery, delivery_id)
         if delivery is None or delivery.workspace_id != workspace_id:
-            raise WebhookError("webhook delivery not found")
+            raise WebhookError("webhook delivery not found", code="webhook_delivery_not_found")
         return delivery
 
     async def redeliver(self, workspace_id: str, delivery_id: str) -> WebhookDelivery:
         delivery = await self.get_delivery(workspace_id, delivery_id)
         delivery.status = WebhookDeliveryStatus.PENDING
         delivery.next_retry_at = now_utc()
+        # A delivery that used every attempt gets one more.
+        delivery.attempt_count = min(delivery.attempt_count, MAX_ATTEMPTS - 1)
         delivery.error = None
         delivery.response_status = None
         await self._session.commit()
@@ -343,11 +358,26 @@ async def fan_out_event(
         .scalars()
         .all()
     )
+    if not rows:
+        return 0
+    # The bus redelivers an event whose handler failed after this fan-out.
+    already_queued = set(
+        (
+            await session.execute(
+                select(WebhookDelivery.subscription_id).where(
+                    WebhookDelivery.workspace_id == workspace_id,
+                    WebhookDelivery.event_id == event_id,
+                )
+            )
+        ).scalars()
+    )
     # The bus defaults uncorrelated publishes to "", which normalizes to
     # NULL on the row and in the body (not an empty-string field).
     correlation_id = correlation_id or None
     count = 0
     for sub in rows:
+        if sub.id in already_queued:
+            continue
         if sub.events and event_type not in (sub.events or []):
             continue
         session.add(
@@ -406,19 +436,36 @@ async def deliver_once(
     if secret:
         headers[SIGNATURE_HEADER] = sign_payload(secret, timestamp, raw_body)
     try:
-        if client is None:
-            async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS) as owned:
-                response = await owned.post(url, content=raw_body, headers=headers)
-        else:
-            response = await client.post(
-                url, content=raw_body, headers=headers, timeout=DELIVERY_TIMEOUT_SECONDS
-            )
+        # Limits the whole attempt; httpx only limits each step of it.
+        async with asyncio.timeout(DELIVERY_TIMEOUT_SECONDS):
+            if client is None:
+                async with httpx.AsyncClient(timeout=DELIVERY_TIMEOUT_SECONDS) as owned:
+                    response = await owned.post(url, content=raw_body, headers=headers)
+            else:
+                response = await client.post(
+                    url, content=raw_body, headers=headers, timeout=DELIVERY_TIMEOUT_SECONDS
+                )
+    except (TimeoutError, httpx.TimeoutException):
+        return False, None, f"no response within {DELIVERY_TIMEOUT_SECONDS:g} seconds"
     except Exception as exc:
-        return False, None, str(exc)[:MAX_ERROR_LENGTH]
+        return False, None, (str(exc) or type(exc).__name__)[:MAX_ERROR_LENGTH]
     if 200 <= response.status_code < 300:
         return True, response.status_code, None
-    body = (response.text or "")[:MAX_ERROR_LENGTH]
+    # Postgres refuses NUL in text.
+    body = (response.text or "").replace("\x00", "")[:MAX_ERROR_LENGTH]
     return False, response.status_code, f"unexpected status {response.status_code}: {body}"
+
+
+def _one_per_subscription(due: list[WebhookDelivery], busy: set[str]) -> Iterator[WebhookDelivery]:
+    """Yield deliveries whose subscription is free, keeping it busy meanwhile."""
+    for delivery in due:
+        if delivery.subscription_id in busy:
+            continue
+        busy.add(delivery.subscription_id)
+        try:
+            yield delivery
+        finally:
+            busy.discard(delivery.subscription_id)
 
 
 async def dispatch_due(
@@ -428,20 +475,28 @@ async def dispatch_due(
     bus: EventBus | None = None,
     client: httpx.AsyncClient | None = None,
     limit: int = 50,
+    busy: set[str] | None = None,
 ) -> int:
     """One dispatch pass: CAS-claim due deliveries and POST them.
+
+    `busy` is shared by passes that run at the same time. It holds the
+    subscriptions being sent to, so a slow receiver occupies one pass only.
 
     Returns the number of deliveries attempted. Each claim is a conditional
     update on (id, status, next_retry_at) so exactly one replica attempts a
     delivery; the attempt outcome (success / retry / exhausted) is written in
-    the same session before moving on.
+    the same session before moving on. The claim is a lease, not a removal from
+    the queue, so a delivery whose sender died is attempted again. The claim also
+    counts the attempt, so one whose outcome is never saved still runs out.
     """
+    busy = set() if busy is None else busy
     now = now_utc()
     stmt = (
         select(WebhookDelivery)
         .where(
             WebhookDelivery.status == WebhookDeliveryStatus.PENDING,
             WebhookDelivery.next_retry_at.is_not(None),
+            WebhookDelivery.subscription_id.not_in(list(busy)),
         )
         .order_by(WebhookDelivery.next_retry_at.asc())
         .limit(limit)
@@ -449,7 +504,7 @@ async def dispatch_due(
     rows = (await session.execute(stmt)).scalars().all()
     due = [d for d in rows if d.next_retry_at is None or ensure_utc(d.next_retry_at) <= now]
     attempted = 0
-    for delivery in due:
+    for delivery in _one_per_subscription(due, busy):
         claimed_at = delivery.next_retry_at
         result = await session.execute(
             update(WebhookDelivery)
@@ -458,25 +513,38 @@ async def dispatch_due(
                 WebhookDelivery.status == WebhookDeliveryStatus.PENDING,
                 WebhookDelivery.next_retry_at == claimed_at,
             )
-            .values(next_retry_at=None)
+            .values(
+                next_retry_at=now_utc() + timedelta(seconds=CLAIM_LEASE_SECONDS),
+                attempt_count=WebhookDelivery.attempt_count + 1,
+            )
         )
         if result.rowcount != 1:
-            await session.rollback()
-            continue  # another replica claimed this delivery
+            # Nothing to undo, and a rollback would expire the rows still to send.
+            await session.commit()
+            continue  # another replica or loop claimed this delivery
         await session.commit()
         await session.refresh(delivery)
 
         sub = await session.get(WebhookSubscription, delivery.subscription_id)
+        give_up = None
         if sub is None or not sub.active:
+            give_up = "subscription deleted or deactivated"
+        elif delivery.attempt_count > MAX_ATTEMPTS:
+            give_up = "the outcome of the last attempt was not recorded"
+        if give_up:
+            logger.warning("webhook delivery %s given up: %s", delivery.id, give_up)
+            # Nothing is sent, so take back the attempt the claim counted.
+            delivery.attempt_count -= 1
             delivery.status = WebhookDeliveryStatus.EXHAUSTED
-            delivery.error = "subscription deleted or deactivated"
+            delivery.error = give_up
             delivery.next_retry_at = None
             await session.commit()
             continue
 
         secret = await _fetch_secret(secret_store, delivery.workspace_id, sub.id)
+        # Hand the connection back while waiting for the receiver.
+        await session.commit()
         ok, response_status, error = await deliver_once(delivery, sub.url, secret, client=client)
-        delivery.attempt_count += 1
         delivery.last_attempt_at = now_utc()
         delivery.response_status = response_status
         if ok:

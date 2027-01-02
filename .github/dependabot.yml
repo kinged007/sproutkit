@@ -1,0 +1,99 @@
+# GitHub reads this file from the default branch, so it takes effect after promotion to main.
+# A project started from this template without a `dev` branch removes the `target-branch` lines.
+# target-branch applies to version updates only; security updates open against the default branch.
+# `labels: []` stops Dependabot from creating labels in the repository.
+# Dependabot cannot write the `Area:` and `Release-note:` lines a commit on dev needs:
+# add them to the squash message when merging.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /apps/api
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      uv-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /apps/web
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # No CI job builds the images, starts Compose or validates Terraform, and a major
+  # version there (Node, PostgreSQL, a Terraform module) is a manual migration.
+  - package-ecosystem: docker
+    directory: /infra/docker
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      docker:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Python stays on the version in apps/api/.python-version.
+      - dependency-name: python
+        update-types: ["version-update:semver-minor"]
+
+  - package-ecosystem: docker-compose
+    directory: /infra/docker
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      compose:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: terraform
+    directory: /infra/terraform/aws
+    target-branch: dev
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 1
+    labels: []
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      terraform:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

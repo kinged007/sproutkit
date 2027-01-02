@@ -14,6 +14,8 @@ export type Workspace = {
    * ever false when an owner or admin turned it off.
    */
   onboarding_enabled?: boolean;
+  /** Workspace default UI locale; null when the workspace has none. */
+  default_locale?: string | null;
 };
 
 export type UserProfile = {
@@ -110,6 +112,8 @@ export type Identity = {
   single_workspace?: boolean;
   /** Bootstrap superuser (SUPERADMIN_EMAIL): manages global scheduled jobs. */
   is_superuser?: boolean;
+  /** True when the account has a password (own-session /me only). */
+  password_set?: boolean;
   profile?: UserProfile;
 };
 
@@ -165,7 +169,14 @@ export type Member = {
   role_id: string;
   role: string;
   status: MemberStatus;
+  is_support_user: boolean;
   joined_at?: string;
+};
+
+export type SupportUser = {
+  id: string;
+  display_name: string;
+  avatar_url?: string | null;
 };
 
 export type InvitationStatus =
@@ -201,6 +212,11 @@ export type NotificationPreferences = {
   digest_enabled: boolean;
 };
 
+export type NotificationType = {
+  key: string;
+  label: string;
+};
+
 export type Notification = {
   id: string;
   workspace_id: string;
@@ -226,7 +242,7 @@ export type Conversation = {
   participants: Array<{
     type: "user" | "agent";
     id: string;
-    /** @deprecated — use first_name/last_name via formatDisplayName */
+    /** @deprecated — use first_name/last_name via getDisplayNameFromRow() */
     display_name: string;
     first_name?: string | null;
     last_name?: string | null;
@@ -402,4 +418,11 @@ export type WebhookDelivery = {
   event_id?: string | null;
   correlation_id?: string | null;
   created_at?: string;
+};
+
+export type OAuthIdentity = {
+  id: string;
+  provider: string;
+  email: string | null;
+  created_at: string | null;
 };

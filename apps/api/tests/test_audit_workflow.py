@@ -235,8 +235,18 @@ async def test_refresh_token_reuse_audit_blames_nobody(app_client):
     assert row.details["session_id"]
 
 
-async def test_audit_rows_carry_ip_address(app_client):
-    await app_client.post(
+PEER = "198.51.100.7"
+
+
+@pytest.fixture
+async def peer_client(app):
+    transport = ASGITransport(app=app, client=(PEER, 40000))
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        yield client
+
+
+async def test_audit_rows_carry_ip_address(peer_client):
+    await peer_client.post(
         "/api/v1/auth/register",
         json={
             "email": "audit5@example.com",
@@ -249,18 +259,18 @@ async def test_audit_rows_carry_ip_address(app_client):
         lambda: _actions_equal(["user.register", "user.email_verification_sent"])
     )
     rows = await _audit_rows()
-    assert rows[0].ip_address == "127.0.0.1"  # the ASGI peer, exactly
+    assert rows[0].ip_address == PEER  # the ASGI peer, exactly
 
 
-async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(app_client):
+async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(peer_client):
     """App code must not read X-Forwarded-For itself — only uvicorn's middleware does.
 
     With no ProxyHeadersMiddleware in the chain, a client-supplied header changes nothing.
     """
-    await app_client.post(
+    await peer_client.post(
         "/api/v1/auth/register",
         json={
-            "email": "audit5@example.com",
+            "email": "audit10@example.com",
             "password": "Password123!",
             "first_name": "Audit",
             "last_name": "User",
@@ -271,7 +281,7 @@ async def test_audit_row_ignores_forwarded_for_without_proxy_middleware(app_clie
         lambda: _actions_equal(["user.register", "user.email_verification_sent"])
     )
     rows = await _audit_rows()
-    assert rows[0].ip_address == "127.0.0.1"
+    assert rows[0].ip_address == PEER
 
 
 async def test_audit_row_records_forwarded_client_from_trusted_proxy(app):
@@ -417,9 +427,11 @@ def test_image_cmd_carries_proxy_flags():
     with a loopback-only default: outside compose nothing remote is trusted
     until the operator names the proxy.
     """
-    cmd = re.search(r"^CMD (.+)$", DOCKERFILE_API.read_text(), re.MULTILINE)
-    assert cmd, "no CMD line in Dockerfile.api"
-    line = cmd.group(1)
+    # Only the last stage ships, and Docker runs the last CMD in it.
+    runtime = re.split(r"^FROM ", DOCKERFILE_API.read_text(), flags=re.MULTILINE)[-1]
+    cmds = re.findall(r"^CMD (.+)$", runtime, re.MULTILINE)
+    assert len(cmds) == 1, f"want exactly one CMD in the runtime stage of Dockerfile.api: {cmds}"
+    line = cmds[0]
     default = re.search(r'--forwarded-allow-ips=\\"\$\{FORWARDED_ALLOW_IPS:-([^}]+)\}\\"', line)
     assert default, (
         f"image CMD must wire --forwarded-allow-ips to FORWARDED_ALLOW_IPS, "
@@ -447,6 +459,21 @@ def test_nginx_ws_location_forwards_client_ip():
         assert f"proxy_set_header {header}" in ws.group(1), (
             f"{header} missing from /api/v1/ws location: {ws.group(0)}"
         )
+
+
+def test_nginx_index_is_revalidated_and_hashed_assets_are_not_a_fallback():
+    """Without a cache rule a browser may reuse the old index.html for days
+    after a deploy, and that page asks for a script that no longer exists.
+    """
+    text = NGINX_CONF.read_text()
+    spa = re.search(r"location / \{(.*?)\n    \}", text, re.S)
+    assets = re.search(r"location /assets/ \{(.*?)\n    \}", text, re.S)
+    assert spa and assets
+    assert "expires -1;" in spa.group(1)
+    assert "expires 1y;" in assets.group(1)
+    assert "try_files $uri =404;" in assets.group(1)
+    # An add_header here would drop the server-level X-Robots-Tag.
+    assert "add_header" not in spa.group(1) + assets.group(1)
 
 
 def _nginx_block_body(kind: str, anchor: str) -> str:
@@ -558,6 +585,30 @@ def test_nginx_locations_forward_the_trusted_proto_variable():
         assert "proxy_set_header X-Forwarded-Proto $forwarded_proto" in body, (
             f"{loc} must forward X-Forwarded-Proto from $forwarded_proto"
         )
+
+
+def test_prod_compose_passes_settings_and_keeps_uploads():
+    """Settings in .env reach the API, and uploads outlive its container."""
+    api = yaml.safe_load(COMPOSE.read_text())["services"]["api"]
+    assert api["env_file"] == [{"path": ".env", "required": False}]
+    mounts = [volume.split(":")[1] for volume in api["volumes"]]
+    assert api["environment"]["STORAGE_DIR"] in mounts
+
+
+def test_proxies_let_the_largest_upload_through():
+    """A proxy limit below the route's own answers 413 before the API sees it."""
+    from src.main import MULTIPART_OVERHEAD_ALLOWANCE_BYTES
+    from src.services.stored_files import GENERIC_UPLOAD_MAX_BYTES
+
+    needed = GENERIC_UPLOAD_MAX_BYTES + MULTIPART_OVERHEAD_ALLOWANCE_BYTES
+    ingress = COMPOSE.parents[1] / "helm/sproutkit/templates/ingress.yaml"
+    for path, pattern in (
+        (NGINX_CONF, r"client_max_body_size (\d+)m;"),
+        (ingress, r'proxy-body-size: "(\d+)m"'),
+    ):
+        match = re.search(pattern, path.read_text())
+        assert match, f"no body size limit in {path.name}"
+        assert int(match.group(1)) * 1024 * 1024 >= needed, path.name
 
 
 def test_nginx_trusted_proxy_set_is_not_everyone():
@@ -841,6 +892,7 @@ async def test_create_many_logs_the_recipients_a_redelivery_drops(caplog):
                 == []
             )
 
+    assert len(records()) == 2, [r.getMessage() for r in records()]
     partial, full = records()
     assert source_event_id in partial.getMessage()
     assert source_event_id in full.getMessage()
@@ -947,10 +999,10 @@ def test_every_workflow_audit_publish_carries_a_source_event_id():
     correct for a direct producer and useless for a subscriber: the duplicate
     is created by the *handler* re-running, so the identity to keep is the
     inbound event's id. Every `publish_audit(` in a workflow therefore has to
-    name it, and so does every `_create_notification(`: a notification
+    name it, and so does every `request_notification(`: a notification
     re-inserted on redelivery is what duplicates `notification.email_failed`.
     """
-    pinned = {"publish_audit", "_create_notification"}
+    pinned = {"publish_audit", "request_notification"}
     missing = [
         node.lineno
         for node in ast.walk(ast.parse(WORKFLOWS.read_text()))

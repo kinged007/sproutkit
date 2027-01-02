@@ -1,9 +1,11 @@
 import asyncio
 import functools
+import socket
 import uuid
 
 import pytest
 
+from src.events import nats as nats_module
 from src.events.bus import subject_matches
 from src.events.factory import WorkflowRegistry
 from src.events.inprocess import InProcessEventBus
@@ -172,7 +174,8 @@ async def test_inprocess_wait_idle_returns_when_idle():
 
 async def test_workflow_registry_wiring(app_client):
     from src.container import Container
-    from src.events.subjects import ALL, TRANSIENT_SUBJECTS
+    from src.events.nats import STREAM_SUBJECTS
+    from src.events.subjects import ALL, TRANSIENT_SUBJECTS, Subjects
     from src.workflows import build_workflows
 
     container = Container()
@@ -190,6 +193,7 @@ async def test_workflow_registry_wiring(app_client):
         "apikeys.revoked",
         "apikeys.updated",
         "jobs.execute",
+        "notifications.requested",
         "notifications.created",
         "conversations.message.created",
         "conversations.message.live",
@@ -198,6 +202,11 @@ async def test_workflow_registry_wiring(app_client):
     durable = [s for s in ALL if s not in TRANSIENT_SUBJECTS]
     assert all(registry.handler_names(s) for s in durable)
     assert {s for s in registry.subjects if s not in TRANSIENT_SUBJECTS} == set(durable)
+    requested = Subjects.NOTIFICATIONS_REQUESTED
+    assert requested in ALL
+    assert requested not in TRANSIENT_SUBJECTS
+    assert any(subject_matches(stream, requested) for stream in STREAM_SUBJECTS)
+    assert len(registry.handler_names(requested)) == 1
     await registry.wire()
     await registry.start()
     await registry.stop()
@@ -289,6 +298,38 @@ async def test_inprocess_failing_handler_does_not_affect_the_other():
     assert ok == [{"n": 1}, {"n": 2}]
 
 
+async def test_nats_failed_event_waits_longer_before_each_redelivery():
+    """The attempts must outlast a short database outage, not run out at once."""
+    from types import SimpleNamespace
+
+    from src.events.nats import MAX_DELIVER, NatsEventBus
+
+    delays: list[float] = []
+
+    class FakeMsg:
+        subject = "audit.entry.created"
+        data = b'{"metadata": {"subject": "audit.entry.created"}, "payload": {}}'
+
+        def __init__(self, attempt: int) -> None:
+            self.metadata = SimpleNamespace(num_delivered=attempt)
+
+        async def nak(self, delay: float | None = None) -> None:
+            delays.append(delay or 0)
+
+    async def handler(_payload, _metadata):
+        raise ConnectionError("database restarting")
+
+    callback = NatsEventBus("nats://unused:4222")._deliver_js(handler)
+    for attempt in range(1, MAX_DELIVER + 1):
+        await callback(FakeMsg(attempt))
+
+    # The server ignores the wait after the last attempt.
+    waits = delays[: MAX_DELIVER - 1]
+    assert waits[0] >= 1
+    assert waits == sorted(waits)
+    assert sum(waits) >= 10 * 60
+
+
 async def test_template_and_project_handler_on_workspaces_created_run_once(monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -320,3 +361,61 @@ async def test_template_and_project_handler_on_workspaces_created_run_once(monke
     await registry.stop()
     assert sync.await_count == 1
     assert project_calls == [payload]
+
+
+async def test_workflow_registry_covers_all_subjects(app_client):
+    from src.container import Container
+    from src.events.factory import WorkflowRegistry
+    from src.events.subjects import ALL, TRANSIENT_SUBJECTS
+    from src.workflows import build_workflows
+
+    container = Container()
+    registry = WorkflowRegistry(container.bus)
+    build_workflows(registry, container.bus, container.connection_manager)
+
+    registered = registry.subjects
+
+    for subject in ALL:
+        if subject in TRANSIENT_SUBJECTS:
+            continue
+        assert registered.count(subject) == 1, f"durable subject {subject!r} has no workflow"
+    for subject in TRANSIENT_SUBJECTS:
+        assert subject in ALL, f"transient subject {subject!r} is not in ALL"
+        handlers = registry._entries.get(subject, {})
+        assert handlers, f"transient subject {subject!r} has no workflow"
+        assert all(fanout for (_, fanout) in handlers.values()), (
+            f"transient subject {subject!r} is not registered with fanout=True"
+        )
+    for subject in registered:
+        assert subject in ALL, f"registered subject {subject!r} is not in ALL"
+
+
+async def test_nats_client_never_stops_reconnecting(monkeypatch):
+    """A long NATS outage must not close the client for good.
+
+    CI has no NATS server, so this pins the option instead of an outage.
+    """
+    import nats
+
+    from src.events.nats import NatsEventBus
+
+    options: dict = {}
+
+    async def connect(_url, **kwargs):
+        options.update(kwargs)
+        raise ConnectionError("no server in this test")
+
+    monkeypatch.setattr(nats, "connect", connect)
+    with pytest.raises(ConnectionError):
+        await NatsEventBus("nats://unused:4222").start()
+    # nats-py enforces only a positive limit.
+    assert options.get("max_reconnect_attempts") == -1
+
+
+async def test_nats_start_gives_up_while_the_server_is_unreachable(monkeypatch):
+    monkeypatch.setattr(nats_module, "STARTUP_CONNECT_TIMEOUT_SECONDS", 0.5, raising=False)
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))  # bound but not listening: connections are refused
+        bus = nats_module.NatsEventBus(f"nats://127.0.0.1:{closed.getsockname()[1]}")
+        with pytest.raises(RuntimeError, match="unreachable"):
+            await asyncio.wait_for(bus.start(), timeout=10)

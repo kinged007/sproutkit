@@ -75,13 +75,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // identity cache entry changes, so hydration propagates without an
   // observer of our own.
 
-  // react-query emits a cache event for the identity query from every
-  // QueryObserver.updateResult(), including the `new QueryObserver` that a
-  // useGetIdentity() consumer builds inside its OWN render. React compares the
-  // store snapshot against the value it committed last, which lags a render
-  // behind, so those observer-churn events made React schedule this provider's
-  // re-render while another component was rendering. Only a changed identity
-  // entry is news for this provider.
+  // A useGetIdentity() consumer emits cache events for this query from inside its
+  // own render. Passing those on would schedule this provider's re-render while
+  // another component renders, so only a changed entry is passed on.
   const subscribeToIdentity = useCallback(
     (onChange: () => void) => {
       let last = queryClient.getQueryData(IDENTITY_QUERY_KEY);
@@ -253,10 +249,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // that is always Acme Corp).
   useLayoutEffect(() => {
     if (workspaces.length === 0) {
-      // Logged-out or identity not yet hydrated: don't auto-pick.
+      // Logged-out with no identity or not yet hydrated: don't auto-pick.
       if (!identityId) return;
+      // Settled identity holds no workspace, so any stored/active selection
+      // can only be stale (previous session, or the user was removed from
+      // every workspace). Clear it so the header and the next sign-in never
+      // re-adopt it.
+      if (getActiveWorkspaceId() || workspaceStore.get(identityId)) {
+        workspaceStore.clear(identityId);
+        setActiveWorkspaceId(null);
+      }
+      if (selected) setSelected(undefined);
       return;
     }
+    // Signed out: never commit a workspace from the cached identity. The
+    // children render (public pages), but the in-memory id must stay unset
+    // so no request can carry a previous session's scope.
+    if (!hasAccessToken) return;
     const stored = workspaceStore.get(identityId);
     const found = workspaces.find((w) => w.id === stored);
     const fallbackId = getActiveWorkspaceId() ?? workspaceStore.get();
@@ -292,14 +301,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       // onboarding_enabled is a PATCH-able field too: a flag-only patch
       // changes nothing else, so without this the selected workspace would
       // keep the pre-patch value and the toggle would look like it did nothing.
-      selected.onboarding_enabled !== next.onboarding_enabled
+      selected.onboarding_enabled !== next.onboarding_enabled ||
+      // Same for default_locale: LocaleSync reads it from the selected workspace.
+      selected.default_locale !== next.default_locale
     ) {
       setSelected(next);
     }
     workspaceStore.set(next.id, identityId);
     setActiveWorkspaceId(next.id);
     prevWorkspaceIdRef.current = next.id;
-  }, [workspaces, selected, identityId, switching]);
+  }, [workspaces, selected, identityId, switching, hasAccessToken]);
 
   // ---- Switching gate: wipe caches while subtree is unmounted --------------
   useEffect(() => {

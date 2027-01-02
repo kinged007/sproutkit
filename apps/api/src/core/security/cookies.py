@@ -11,8 +11,9 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request, Response, status
+from fastapi import Request, Response, status
 
+from src.api.errors import ApiError
 from src.settings import settings
 
 CSRF_HEADER = "X-Requested-With"
@@ -55,8 +56,8 @@ def cookie_secure_for(request: Request | None = None) -> bool:
 
     Explicit REFRESH_COOKIE_SECURE wins; otherwise https requests get Secure
     even when ENVIRONMENT says development (e.g. prod misconfig serving TLS
-    behind a plain-http app server), and plain-http requests skip it so the
-    cookie still stores."""
+    behind a plain-http app server), and plain-http requests skip it only when
+    ENVIRONMENT is development or test, so the cookie still stores there."""
     if settings.refresh_cookie_secure is not None:
         return settings.refresh_cookie_secure
     if _is_https_request(request):
@@ -89,6 +90,46 @@ def clear_refresh_cookie(response: Response) -> None:
     if settings.refresh_cookie_domain:
         kwargs["domain"] = settings.refresh_cookie_domain
     response.delete_cookie(**kwargs)
+
+
+OAUTH_STATE_COOKIE_NAME = "oauth_state"
+OAUTH_STATE_COOKIE_PATH = "/api/v1/auth/oauth"
+# Matches the 300s state-entry TTL (PROVIDER_CACHE_TTL_SECONDS in container.py).
+OAUTH_STATE_COOKIE_MAX_AGE = 300
+
+
+def set_oauth_state_cookie(response: Response, value: str, *, request: Request) -> None:
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE_NAME,
+        value=value,
+        httponly=True,
+        secure=cookie_secure_for(request),
+        samesite="lax",
+        path=OAUTH_STATE_COOKIE_PATH,
+        max_age=OAUTH_STATE_COOKIE_MAX_AGE,
+    )
+
+
+def clear_oauth_state_cookie(response: Response) -> None:
+    response.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path=OAUTH_STATE_COOKIE_PATH)
+
+
+OAUTH_LINK_BROWSER_COOKIE_NAME = "oauth_link_browser"
+OAUTH_LINK_BROWSER_COOKIE_PATH = "/api/v1/auth/oauth"
+# Matches the link-token cache TTL; see mint_link_token in services/oauth.py.
+OAUTH_LINK_BROWSER_COOKIE_MAX_AGE = 300
+
+
+def set_oauth_link_browser_cookie(response: Response, value: str, *, request: Request) -> None:
+    response.set_cookie(
+        key=OAUTH_LINK_BROWSER_COOKIE_NAME,
+        value=value,
+        httponly=True,
+        secure=cookie_secure_for(request),
+        samesite="lax",
+        path=OAUTH_LINK_BROWSER_COOKIE_PATH,
+        max_age=OAUTH_LINK_BROWSER_COOKIE_MAX_AGE,
+    )
 
 
 def get_refresh_token(request: Request) -> str | None:
@@ -138,6 +179,8 @@ def require_csrf(request: Request) -> None:
     else:
         allowed = True
     if not allowed:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cross-origin request rejected")
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN, "cross-origin request rejected", code="csrf_rejected"
+        )
     if request.headers.get(CSRF_HEADER) != CSRF_HEADER_VALUE:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "missing CSRF header")
+        raise ApiError(status.HTTP_403_FORBIDDEN, "missing CSRF header", code="csrf_rejected")
