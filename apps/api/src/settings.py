@@ -13,8 +13,20 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_SECRET_KEY = "dev-secret-change-me"
 DEFAULT_FERNET_KEY = "dev-fernet-key-change-me-00000"
-# The defaults below, the Helm chart's placeholder, and nothing at all.
-PUBLISHED_SECRETS = frozenset({DEFAULT_SECRET_KEY, DEFAULT_FERNET_KEY, "change-me", ""})
+# The values in apps/api/.env.example.
+EXAMPLE_SECRET_KEY = "change-me-in-production-please-use-a-long-random-string"
+EXAMPLE_FERNET_KEY = "change-me-fernet-key-32-bytes-min"
+# Those, the defaults below, the Helm chart's placeholder, and nothing at all.
+PUBLISHED_SECRETS = frozenset(
+    {
+        DEFAULT_SECRET_KEY,
+        DEFAULT_FERNET_KEY,
+        EXAMPLE_SECRET_KEY,
+        EXAMPLE_FERNET_KEY,
+        "change-me",
+        "",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -203,8 +215,8 @@ class Settings(BaseSettings):
     single_workspace: bool = False
     # Role given to users who auto-join the single workspace: any of its
     # system or custom role names (SINGLE_WORKSPACE_DEFAULT_ROLE). An unknown
-    # or blank name falls through viewer -> editor -> admin -> an arbitrary
-    # remaining non-owner role; a workspace with no non-owner role grants no
+    # or blank name falls through viewer -> editor -> the narrowest remaining role
+    # within the default viewer and editor permissions; with no such role it grants no
     # membership. The name only picks the role a new member gets: changing an
     # existing member's role, suspending or reactivating one, and re-sending or
     # revoking an invitation check the role name ("owner"/"admin", any case) and
@@ -261,9 +273,10 @@ class Settings(BaseSettings):
     def check_published_secrets(self) -> None:
         """Refuse a SECRET_KEY that is published in this repository.
 
-        Anyone can sign a valid access token with it. A published encryption
-        key is only logged: using it takes a copy of the database as well, and
-        replacing it means keeping the old key for the stored secrets.
+        Anyone can sign a valid access token with it. The .env.example value of
+        FERNET_KEYS is refused too while it encrypts new secrets. Other published
+        encryption keys are only logged: using one takes a copy of the database
+        as well, and replacing it means keeping the old key for the stored secrets.
         """
         if self.environment in ("development", "test"):
             return
@@ -273,9 +286,15 @@ class Settings(BaseSettings):
                 "random value, for example from `openssl rand -hex 32`."
             )
         keys = self.fernet_key_list
-        if 1 <= self.secret_encrypt_version <= len(keys) and (
-            keys[self.secret_encrypt_version - 1] in PUBLISHED_SECRETS
-        ):
+        if not 1 <= self.secret_encrypt_version <= len(keys):
+            return
+        key = keys[self.secret_encrypt_version - 1]
+        if key == EXAMPLE_FERNET_KEY:
+            raise RuntimeError(
+                "FERNET_KEYS still has the value from .env.example. Append a random key and set "
+                "SECRET_ENCRYPT_VERSION to its position; keep the old key if secrets are stored."
+            )
+        if key in PUBLISHED_SECRETS:
             logger.error(
                 "FERNET_KEYS still has its published default value. Append a random key and "
                 "set SECRET_ENCRYPT_VERSION to its position; keep the old key in the list."

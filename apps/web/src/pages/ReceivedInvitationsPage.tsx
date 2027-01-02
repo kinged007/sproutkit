@@ -34,11 +34,11 @@ export function ReceivedInvitationsPage() {
     void query.refetch();
   };
 
-  const accept = (inv: Invitation) => {
+  const accept = (inv: Invitation, token: string) => {
     setBusyId(inv.id);
     action(
       {
-        url: `invitations/accept?token=${encodeURIComponent(inv.token)}`,
+        url: `invitations/accept?token=${encodeURIComponent(token)}`,
         method: "post",
         values: {},
         errorNotification: false,
@@ -118,13 +118,19 @@ export function ReceivedInvitationsPage() {
                   <TableCell className="text-right">
                     {actionable ? (
                       <div className="flex justify-end gap-2">
-                        <Button
-                          size="sm"
-                          disabled={busyId === inv.id}
-                          onClick={() => accept(inv)}
-                        >
-                          Accept
-                        </Button>
+                        {inv.token ? (
+                          <Button
+                            size="sm"
+                            disabled={busyId === inv.id}
+                            onClick={() => accept(inv, inv.token!)}
+                          >
+                            Accept
+                          </Button>
+                        ) : (
+                          <span className="text-muted-foreground self-center text-xs">
+                            Accept from the link in the invitation email.
+                          </span>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"

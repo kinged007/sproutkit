@@ -3,7 +3,8 @@
 # Usage:
 #   terraform init
 #   terraform plan -var="domain=sproutkit.example.com" -var="secret_key=..." -var="fernet_keys=..." \
-#     -var="storage_s3_bucket=..." -var="storage_s3_access_key_id=..." -var="storage_s3_secret_access_key=..."
+#     -var="storage_s3_bucket=..." -var="storage_s3_access_key_id=..." -var="storage_s3_secret_access_key=..." \
+#     -var="db_password=..."
 #   terraform apply
 #
 # Creates: VPC + EKS cluster + node group, then installs the SproutKit Helm
@@ -39,6 +40,11 @@ variable "storage_s3_access_key_id" {
 
 variable "storage_s3_secret_access_key" {
   sensitive = true
+}
+
+variable "db_password" {
+  description = "Password of the chart's postgres (generate: openssl rand -hex 32)"
+  sensitive   = true
 }
 
 variable "eks_version" {
@@ -114,7 +120,7 @@ resource "kubernetes_secret" "sproutkit_secrets" {
   data = {
     SECRET_KEY   = var.secret_key
     FERNET_KEYS  = var.fernet_keys
-    DATABASE_URL = "postgresql+asyncpg://sproutkit:change-me@sproutkit-postgres.sproutkit.svc.cluster.local:5432/sproutkit"
+    DATABASE_URL = "postgresql+asyncpg://sproutkit:${urlencode(var.db_password)}@sproutkit-postgres.sproutkit.svc.cluster.local:5432/sproutkit"
     NATS_URL     = "nats://sproutkit-nats.sproutkit.svc.cluster.local:4222"
 
     STORAGE_S3_BUCKET            = var.storage_s3_bucket
@@ -139,6 +145,8 @@ resource "helm_release" "sproutkit" {
     existingSecret: sproutkit-secrets
     storage:
       driver: s3
+    postgres:
+      password: ${jsonencode(var.db_password)}
     corsOrigins: "https://${var.domain}"
     frontendUrl: "https://${var.domain}"
     ingress:

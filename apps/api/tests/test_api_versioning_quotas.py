@@ -2,7 +2,13 @@
 
 import pytest
 
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 # Pinned deliberately: the words an HTTP caller reads for a refused quota. The
 # schema validator and the service guard both raise this, and the assertions
@@ -369,7 +375,7 @@ async def test_quota_patch_scoped_to_owner(app_client):
     ).json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member),
     )
     resp = await client.patch(

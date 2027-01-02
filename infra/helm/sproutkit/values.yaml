@@ -66,10 +66,11 @@ storage:
 # with keys: SECRET_KEY, FERNET_KEYS, DATABASE_URL, NATS_URL, OAUTH_PROVIDERS
 # (required when oauthProviders are used)
 existingSecret: ""
-# Set your own random secretKey and fernetKeys: the API does not start with this
-# secretKey, and logs an error for this fernetKeys.
-secretKey: "change-me"
-fernetKeys: "change-me"
+# Required unless existingSecret is set. The chart does not render while either
+# is empty or a placeholder. secretKey: openssl rand -hex 32. fernetKeys: comma
+# separated, the first one encrypts.
+secretKey: ""
+fernetKeys: ""
 # Empty: the postgres and nats instances that this chart deploys.
 databaseUrl: ""
 natsUrl: ""
@@ -83,7 +84,8 @@ frontendUrl: "https://sproutkit.example.com"
 postgres:
   enabled: true
   image: postgres:16-alpine
-  password: change-me
+  # Required while postgres.enabled, also with existingSecret.
+  password: ""
   persistence:
     size: 8Gi
 nats:

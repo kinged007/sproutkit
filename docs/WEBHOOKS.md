@@ -95,8 +95,12 @@ If the API stops during an attempt, the delivery is sent again about five
 minutes later, so the receiver can see it twice. An attempt is counted when it
 starts, so an interrupted one, or one whose result cannot be saved, uses one of
 the six.
+Each API process sends at most one request at a time to a subscription and
+three at a time for a workspace, so one workspace with slow receivers cannot
+occupy every dispatcher loop. Several such workspaces together still can.
 `POST …/deliveries/{id}/redeliver` resets a failed/exhausted delivery to
-`pending` (with a best-effort immediate attempt). An exhausted delivery gets one
+`pending` (with a best-effort immediate attempt of that delivery, left to the
+dispatcher while a send limit is reached). An exhausted delivery gets one
 more attempt.
 
 `POST …/subscriptions/{id}/rotate-secret` returns a replacement secret;

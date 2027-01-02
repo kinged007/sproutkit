@@ -16,18 +16,25 @@ CHART = INFRA / "helm/sproutkit"
 needs_helm = pytest.mark.skipif(shutil.which("helm") is None, reason="helm is not installed")
 
 
-# The chart does not render two API pods without a shared store.
+# The chart does not render two API pods without a shared store, or without secrets.
 SHARED_STORAGE = ("--set", "storage.driver=s3,storage.s3.bucket=files")
+SECRETS = {"secretKey": "k", "fernetKeys": "f", "postgres.password": "p"}
 
 
-def _render(*args: str, storage=SHARED_STORAGE) -> subprocess.CompletedProcess[str]:
+def _render(
+    *args: str, storage=SHARED_STORAGE, secrets=SECRETS
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["helm", "template", "myapp", str(CHART), *storage, *args], capture_output=True, text=True
+        ["helm", "template", "myapp", str(CHART), *storage]
+        + [arg for name, value in secrets.items() for arg in ("--set-string", f"{name}={value}")]
+        + list(args),
+        capture_output=True,
+        text=True,
     )
 
 
-def _resources(*args: str, storage=SHARED_STORAGE) -> dict[tuple[str, str], dict]:
-    result = _render(*args, storage=storage)
+def _resources(*args: str, storage=SHARED_STORAGE, secrets=SECRETS) -> dict[tuple[str, str], dict]:
+    result = _render(*args, storage=storage, secrets=secrets)
     assert result.returncode == 0, result.stderr
     documents = [d for d in yaml.safe_load_all(result.stdout) if d]
     return {(d["kind"], d["metadata"]["name"]): d for d in documents}
@@ -142,3 +149,48 @@ def test_chart_renders_without_storage_values():
     assert _render("--set", "storage.s3=null", storage=()).returncode != 0
     result = _render("--set", "storage.driver=s3,storage.s3=null", storage=())
     assert "set storage.s3.bucket" in result.stderr
+
+
+@needs_helm
+@pytest.mark.parametrize("name", SECRETS)
+@pytest.mark.parametrize("value", [None, "", "  ", "change-me", "dev-secret-change-me"])
+def test_chart_refuses_a_missing_or_placeholder_secret(name, value):
+    secrets = {key: other for key, other in SECRETS.items() if key != name}
+    if value is not None:
+        secrets[name] = value
+    result = _render(secrets=secrets)
+    assert result.returncode != 0
+    assert f"set {name} to a random value" in result.stderr
+
+
+@needs_helm
+def test_chart_keeps_an_old_placeholder_fernet_key_for_decryption():
+    result = _render("--set-string", r"fernetKeys=new\,change-me")
+    assert result.returncode == 0, result.stderr
+
+
+@needs_helm
+def test_chart_with_an_existing_secret_needs_only_the_database_password():
+    args = ("--set", "existingSecret=mine")
+    assert _render(*args, secrets={"postgres.password": "p"}).returncode == 0
+    assert "set postgres.password" in _render(*args, secrets={}).stderr
+    assert (
+        _render(*args, "--set", "postgres.enabled=false,databaseUrl=x", secrets={}).returncode == 0
+    )
+
+
+@needs_helm
+def test_chart_replaces_the_api_pods_when_a_secret_changes():
+    def annotations(*args, **changed):
+        resources = _resources(*args, secrets=SECRETS | changed)
+        pod = resources["Deployment", "myapp-sproutkit-api"]["spec"]["template"]
+        return pod["metadata"].get("annotations")
+
+    assert annotations() != annotations(secretKey="other")
+    assert annotations("--set", "existingSecret=mine") is None
+
+
+@needs_helm
+def test_chart_ignores_an_empty_fernet_key_entry():
+    result = _render("--set-string", r"fernetKeys=\,new")
+    assert result.returncode == 0, result.stderr

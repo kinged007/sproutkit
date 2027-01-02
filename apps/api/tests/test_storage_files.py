@@ -19,7 +19,13 @@ from sqlalchemy import func, select
 from src.db.session import SessionFactory
 from src.models.stored_file import StoredFile
 from src.settings import settings
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00\x01png-data"
 PDF_BYTES = b"%PDF-1.7\npdf-data\n"
@@ -92,7 +98,7 @@ async def _add_member(client, owner_tokens, ws, email, role_name):
     user = await register_user(client, email)
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(user),
     )
     assert accepted.status_code == 200, accepted.text
@@ -289,7 +295,7 @@ async def test_custom_role_without_file_permissions_403(app_client, tmp_path, mo
     member = await register_user(app_client, "nofiles@example.com")
     accepted = await app_client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(member),
     )
     assert accepted.status_code == 200, accepted.text
@@ -835,7 +841,7 @@ async def _add_custom_member(client, owner, ws, email, permissions):
     tokens = await register_user(client, email)
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(tokens),
     )
     assert accepted.status_code == 200, accepted.text

@@ -21,6 +21,7 @@ import logging
 import secrets
 import urllib.parse
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from datetime import timedelta
 
@@ -48,6 +49,9 @@ DELIVERY_TIMEOUT_SECONDS = 10.0
 # Well above any normal attempt, so a slow receiver does not get a second copy.
 CLAIM_LEASE_SECONDS = 300.0
 MAX_ATTEMPTS = 6
+# How many requests one process has open for one workspace, so slow receivers
+# cannot occupy every dispatcher loop.
+MAX_SENDS_PER_WORKSPACE = 3
 # Backoff after attempt N (1-based): 1m, 5m, 30m, 2h, 12h. Attempt 6 is the
 # last; failing it exhausts the delivery instead of scheduling a retry.
 BACKOFF_SECONDS = [60, 300, 1800, 7200, 43200]
@@ -456,16 +460,20 @@ async def deliver_once(
     return False, response.status_code, f"unexpected status {response.status_code}: {body}"
 
 
-def _one_per_subscription(due: list[WebhookDelivery], busy: set[str]) -> Iterator[WebhookDelivery]:
-    """Yield deliveries whose subscription is free, keeping it busy meanwhile."""
+def _full_workspaces(busy: dict[str, str]) -> set[str]:
+    return {w for w, n in Counter(busy.values()).items() if n >= MAX_SENDS_PER_WORKSPACE}
+
+
+def _within_limits(due: list[WebhookDelivery], busy: dict[str, str]) -> Iterator[WebhookDelivery]:
+    """Yield deliveries that may be sent now, counting each as busy meanwhile."""
     for delivery in due:
-        if delivery.subscription_id in busy:
+        if delivery.subscription_id in busy or delivery.workspace_id in _full_workspaces(busy):
             continue
-        busy.add(delivery.subscription_id)
+        busy[delivery.subscription_id] = delivery.workspace_id
         try:
             yield delivery
         finally:
-            busy.discard(delivery.subscription_id)
+            del busy[delivery.subscription_id]
 
 
 async def dispatch_due(
@@ -475,12 +483,15 @@ async def dispatch_due(
     bus: EventBus | None = None,
     client: httpx.AsyncClient | None = None,
     limit: int = 50,
-    busy: set[str] | None = None,
+    busy: dict[str, str] | None = None,
+    delivery_id: str | None = None,
 ) -> int:
     """One dispatch pass: CAS-claim due deliveries and POST them.
 
-    `busy` is shared by passes that run at the same time. It holds the
-    subscriptions being sent to, so a slow receiver occupies one pass only.
+    `busy` is shared by passes that run at the same time. It maps each
+    subscription being sent to onto its workspace, so a slow receiver occupies
+    one pass only and one workspace at most MAX_SENDS_PER_WORKSPACE.
+    `delivery_id` restricts the pass to that delivery.
 
     Returns the number of deliveries attempted. Each claim is a conditional
     update on (id, status, next_retry_at) so exactly one replica attempts a
@@ -489,7 +500,7 @@ async def dispatch_due(
     the queue, so a delivery whose sender died is attempted again. The claim also
     counts the attempt, so one whose outcome is never saved still runs out.
     """
-    busy = set() if busy is None else busy
+    busy = {} if busy is None else busy
     now = now_utc()
     stmt = (
         select(WebhookDelivery)
@@ -497,14 +508,18 @@ async def dispatch_due(
             WebhookDelivery.status == WebhookDeliveryStatus.PENDING,
             WebhookDelivery.next_retry_at.is_not(None),
             WebhookDelivery.subscription_id.not_in(list(busy)),
+            # Keeps a full workspace's backlog from filling the whole batch.
+            WebhookDelivery.workspace_id.not_in(list(_full_workspaces(busy))),
         )
         .order_by(WebhookDelivery.next_retry_at.asc())
         .limit(limit)
     )
+    if delivery_id is not None:
+        stmt = stmt.where(WebhookDelivery.id == delivery_id)
     rows = (await session.execute(stmt)).scalars().all()
     due = [d for d in rows if d.next_retry_at is None or ensure_utc(d.next_retry_at) <= now]
     attempted = 0
-    for delivery in _one_per_subscription(due, busy):
+    for delivery in _within_limits(due, busy):
         claimed_at = delivery.next_retry_at
         result = await session.execute(
             update(WebhookDelivery)

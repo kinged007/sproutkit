@@ -1,4 +1,6 @@
+import asyncio
 import time
+from collections import Counter
 
 import pytest
 from sqlalchemy import update
@@ -543,3 +545,26 @@ def test_auth_rate_limiter_bounds_distinct_keys():
     assert len(limiter._failures) == 2
     assert "first" not in limiter._failures
     assert "fourth" not in limiter._failures
+
+
+@pytest.mark.parametrize("path", ["change-password", "set-password", "2fa/login"])
+async def test_code_attempts_at_the_same_time_share_the_budget(app_client, monkeypatch, path):
+    await register_user(app_client, "totp-burst@example.com")
+    tokens = await login(app_client, "totp-burst@example.com")
+    await _enrol(app_client, auth_headers(tokens))
+    _travel(monkeypatch)
+    headers, body = auth_headers(tokens), {"new_password": "Another123!", "code": "000000"}
+    if path == "change-password":
+        body["current_password"] = "Password123!"
+    elif path == "set-password":
+        async with SessionFactory() as session:
+            await session.execute(update(User).values(password_hash=None))
+            await session.commit()
+    else:
+        challenge = await _challenge_for(app_client, "totp-burst@example.com")
+        headers, body = {}, {"challenge_token": challenge, "code": "000000"}
+    responses = await asyncio.gather(
+        *(app_client.post(f"/api/v1/auth/{path}", json=body, headers=headers) for _ in range(30))
+    )
+    refused = 401 if path == "2fa/login" else 400
+    assert Counter(r.status_code for r in responses) == {refused: 10, 429: 20}

@@ -5,6 +5,7 @@ from tests.conftest import (
     auth_headers,
     create_workspace,
     expire_invitation,
+    invitation_token,
     register_user,
     wait_for_audit_action,
     ws_headers,
@@ -34,7 +35,7 @@ async def _invite_and_join(client, owner_tokens, ws, email: str, role_name: str 
     user = await register_user(client, email)
     joined = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(user),
     )
     assert joined.status_code == 200, joined.text
@@ -160,7 +161,7 @@ async def test_resend_expired_invitation(app_client):
         headers=owner_headers,
     )
     assert invite.status_code == 201, invite.text
-    old_token = invite.json()["token"]
+    old_token = await invitation_token(invite.json()["id"])
 
     # Backdate the expiry, then resend to prove a dead invite becomes usable again.
     await expire_invitation(invite.json()["id"])
@@ -170,12 +171,12 @@ async def test_resend_expired_invitation(app_client):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "pending"
-    assert body["token"] != old_token
+    assert await invitation_token(body["id"]) != old_token
 
     user = await register_user(client, "late@example.com")
     joined = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": body["token"]},
+        params={"token": await invitation_token(body["id"])},
         headers=auth_headers(user),
     )
     assert joined.status_code == 200, joined.text
@@ -227,7 +228,7 @@ async def test_resend_rejects_accepted_invitation(app_client):
     user = await register_user(client, "joined@example.com")
     joined = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite.json()["token"]},
+        params={"token": await invitation_token(invite.json()["id"])},
         headers=auth_headers(user),
     )
     assert joined.status_code == 200, joined.text

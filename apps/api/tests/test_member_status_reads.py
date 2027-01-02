@@ -20,7 +20,13 @@ from sqlalchemy import func, select
 
 from src.db.session import SessionFactory
 from src.models.core import Notification
-from tests.conftest import auth_headers, create_workspace, register_user, ws_headers
+from tests.conftest import (
+    auth_headers,
+    create_workspace,
+    invitation_token,
+    register_user,
+    ws_headers,
+)
 
 # Same literal the sweep removed, matched so a later PR cannot reintroduce it.
 _OPEN_STATUS_COMPARISON = re.compile(r"WorkspaceMember\.status\s*[!=]=\s*['\"]active['\"]")
@@ -92,7 +98,7 @@ async def _invite(client, owner_tokens, ws, email: str, role_name: str = "viewer
         headers=ws_headers(owner_tokens, ws["id"]),
     )
     assert resp.status_code == 201, resp.text
-    return resp.json()["token"]
+    return await invitation_token(resp.json()["id"])
 
 
 async def _join(client, tokens, token: str) -> None:

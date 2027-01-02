@@ -58,3 +58,23 @@ async def test_api_does_not_start_with_a_published_secret_key(monkeypatch):
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         async with main.lifespan(FastAPI()):
             pass
+
+
+def _env_example(name: str) -> str:
+    lines = (Path(__file__).parents[1] / ".env.example").read_text().splitlines()
+    return next(line.split("=", 1)[1] for line in lines if line.startswith(f"{name}="))
+
+
+def test_env_example_secret_key_is_refused():
+    with pytest.raises(RuntimeError, match="SECRET_KEY"):
+        _settings(secret_key=_env_example("SECRET_KEY")).check_published_secrets()
+
+
+def test_env_example_fernet_key_is_refused_until_another_key_encrypts():
+    placeholder = _env_example("FERNET_KEYS")
+    with pytest.raises(RuntimeError, match="FERNET_KEYS"):
+        _settings(fernet_keys=placeholder).check_published_secrets()
+    _settings(
+        fernet_keys=f"{placeholder},new-key", secret_encrypt_version=2
+    ).check_published_secrets()
+    _settings("development", fernet_keys=placeholder).check_published_secrets()

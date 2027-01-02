@@ -98,3 +98,18 @@ async def test_change_password_shares_the_attempt_budget(app_client):
         )
     )
     assert Counter(r.status_code for r in results) == {400: 10, 429: 20}
+
+
+async def test_unknown_addresses_answer_like_known_ones_under_load(app_client, monkeypatch):
+    checked = []
+    verify = PasswordHasher.verify
+
+    def recording_verify(password: str, password_hash: str) -> bool:
+        checked.append(password)
+        return verify(password, password_hash)
+
+    monkeypatch.setattr(PasswordHasher, "verify", staticmethod(recording_verify))
+    wrong = await asyncio.gather(*(_login(app_client, f"Wrong-{n}-pass!") for n in range(30)))
+    assert Counter(r.status_code for r in wrong) == {401: 10, 429: 20}
+    # A password is checked for an unknown address too, so timing does not tell them apart.
+    assert len(checked) == 30

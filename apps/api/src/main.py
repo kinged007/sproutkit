@@ -212,6 +212,9 @@ app.add_middleware(
 
 app.state.container = Container()
 
+# Added last so that it is the outermost middleware.
+app.add_middleware(ws.WebSocketTransportMiddleware)
+
 register_error_handlers(app)
 
 

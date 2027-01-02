@@ -15,7 +15,10 @@ from src.services.workspaces import WorkspaceForbidden, WorkspaceService
 from tests.conftest import (
     auth_headers,
     create_workspace,
+    invitation_token,
     register_user,
+    verify_email,
+    wait_for,
     ws_headers,
 )
 
@@ -71,7 +74,7 @@ async def test_invite_creates_notification_for_existing_user(app_client):
     # invitee accepts → becomes member with editor role
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(invitee),
     )
     assert accepted.status_code == 200, accepted.text
@@ -99,7 +102,7 @@ async def test_invite_to_new_user_then_accept(app_client):
     newbie = await register_user(client, "newbie@example.com")
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(newbie),
     )
     assert accepted.status_code == 200
@@ -125,7 +128,7 @@ async def test_owner_can_change_member_role(app_client):
     invite = resp.json()
     await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(member),
     )
 
@@ -259,7 +262,7 @@ async def test_expired_invitation_shows_expired_and_rejects_accept(app_client):
 
     resp = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": invite["token"]},
+        params={"token": await invitation_token(invite["id"])},
         headers=auth_headers(invitee),
     )
     assert resp.status_code == 400
@@ -682,7 +685,7 @@ async def test_resend_invitation_requires_a_manager_actor(app_client):
     viewer_tokens = await register_user(client, "resend-viewer@example.com")
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": viewer_invite.json()["token"]},
+        params={"token": await invitation_token(viewer_invite.json()["id"])},
         headers=auth_headers(viewer_tokens),
     )
     assert accepted.status_code == 200, accepted.text
@@ -738,7 +741,7 @@ async def test_resend_invitation_route_403s_a_non_manager_recruiter(app_client):
     recruiter = await register_user(client, "recruiter@example.com")
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": recruiter_invite.json()["token"]},
+        params={"token": await invitation_token(recruiter_invite.json()["id"])},
         headers=auth_headers(recruiter),
     )
     assert accepted.status_code == 200, accepted.text
@@ -787,7 +790,7 @@ async def test_non_manager_cannot_invite_into_a_role_above_their_own(app_client)
         member = await register_user(client, email)
         accepted = await client.post(
             "/api/v1/invitations/accept",
-            params={"token": sent.json()["token"]},
+            params={"token": await invitation_token(sent.json()["id"])},
             headers=auth_headers(member),
         )
         assert accepted.status_code == 200, accepted.text
@@ -840,7 +843,7 @@ async def test_revoke_invitation_route_403s_a_non_manager_with_member_delete(app
     del_op = await register_user(client, "del-op@example.com")
     accepted = await client.post(
         "/api/v1/invitations/accept",
-        params={"token": del_op_invite.json()["token"]},
+        params={"token": await invitation_token(del_op_invite.json()["id"])},
         headers=auth_headers(del_op),
     )
     assert accepted.status_code == 200, accepted.text
@@ -912,3 +915,147 @@ async def test_api_key_cannot_resend_or_revoke_invitation(app_client):
 
     ok = await client.post(f"/api/v1/invitations/{invitation_id}/resend", headers=owner_headers)
     assert ok.status_code == 200, (ok.status_code, ok.text)
+
+
+async def test_member_create_cannot_take_an_invitation_for_another_address(app_client, monkeypatch):
+    import src.email.factory as email_factory
+
+    sent: list = []
+
+    async def _capture(message):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(email_factory, "send_email", _capture)
+    client = app_client
+    owner = await register_user(client, "owner@f1.com")
+    ws = await create_workspace(client, owner)
+    roles = await client.get("/api/v1/roles", headers=ws_headers(owner, ws["id"]))
+    admin = next(r for r in roles.json() if r["name"] == "admin")
+    recruiter_role = await client.post(
+        "/api/v1/roles",
+        json={"name": "recruiter", "permissions": [perms.MEMBER_READ, perms.MEMBER_CREATE]},
+        headers=ws_headers(owner, ws["id"]),
+    )
+    recruiter = await register_user(client, "recruiter@f1.com")
+    joined = await client.post(
+        "/api/v1/invitations",
+        json={"email": "recruiter@f1.com", "role_id": recruiter_role.json()["id"]},
+        headers=ws_headers(owner, ws["id"]),
+    )
+    await client.post(
+        "/api/v1/invitations/accept",
+        params={"token": await invitation_token(joined.json()["id"])},
+        headers=auth_headers(recruiter),
+    )
+
+    created = await client.post(
+        "/api/v1/invitations",
+        json={"email": "future@f1.com", "role_id": admin["id"]},
+        headers=ws_headers(owner, ws["id"]),
+    )
+    token = await invitation_token(created.json()["id"])
+    listed = await client.get("/api/v1/invitations", headers=ws_headers(recruiter, ws["id"]))
+    squatter = await register_user(client, "future@f1.com")
+    mine = await client.get("/api/v1/invitations/mine", headers=auth_headers(squatter))
+
+    assert mine.json()[0]["id"] == created.json()["id"]
+    for resp in (created, listed, mine):
+        assert token not in resp.text
+
+
+async def test_token_is_withheld_from_resend_and_decline_responses(app_client):
+    client = app_client
+    owner = await register_user(client, "owner@f1b.com")
+    ws = await create_workspace(client, owner)
+    roles = await client.get("/api/v1/roles", headers=ws_headers(owner, ws["id"]))
+    viewer = next(r for r in roles.json() if r["name"] == "viewer")
+    created = await client.post(
+        "/api/v1/invitations",
+        json={"email": "invitee@f1b.com", "role_id": viewer["id"]},
+        headers=ws_headers(owner, ws["id"]),
+    )
+    invite_id = created.json()["id"]
+    invitee = await register_user(client, "invitee@f1b.com")
+
+    declined = await client.post(
+        f"/api/v1/invitations/{invite_id}/decline", headers=auth_headers(invitee)
+    )
+    assert declined.status_code == 200, declined.text
+    resent = await client.post(
+        f"/api/v1/invitations/{invite_id}/resend", headers=ws_headers(owner, ws["id"])
+    )
+    assert resent.status_code == 200, resent.text
+    assert declined.json()["token"] is None
+    assert resent.json()["token"] is None
+
+
+async def test_invitee_proves_the_address_by_mail_or_verification(app_client, monkeypatch):
+    import src.email.factory as email_factory
+
+    sent: list = []
+
+    async def _capture(message):
+        sent.append(message)
+        return True
+
+    monkeypatch.setattr(email_factory, "send_email", _capture)
+    client = app_client
+    owner = await register_user(client, "owner@f1c.com")
+    ws = await create_workspace(client, owner)
+    roles = await client.get("/api/v1/roles", headers=ws_headers(owner, ws["id"]))
+    viewer = next(r for r in roles.json() if r["name"] == "viewer")
+    unverified = await register_user(client, "unverified@f1c.com")
+    verified = await register_user(client, "verified@f1c.com")
+    await verify_email("verified@f1c.com")
+    sent.clear()
+
+    tokens = {}
+    for name in ("verified", "unverified"):
+        created = await client.post(
+            "/api/v1/invitations",
+            json={"email": f"{name}@f1c.com", "role_id": viewer["id"]},
+            headers=ws_headers(owner, ws["id"]),
+        )
+        tokens[name] = await invitation_token(created.json()["id"])
+
+    assert await wait_for(lambda: sent)
+    assert [m.to for m in sent] == ["unverified@f1c.com"]
+    assert tokens["unverified"] in sent[0].text_body
+
+    async def my_token(who):
+        resp = await client.get("/api/v1/invitations/mine", headers=auth_headers(who))
+        return resp.json()[0]["token"]
+
+    assert await my_token(verified) == tokens["verified"]
+    assert await my_token(unverified) is None
+
+
+async def test_api_key_cannot_invite_above_its_own_permissions(app_client):
+    client = app_client
+    owner = await register_user(client, "owner@f7.com")
+    ws = await create_workspace(client, owner)
+    session = ws_headers(owner, ws["id"])
+    roles = {r["name"]: r for r in (await client.get("/api/v1/roles", headers=session)).json()}
+
+    async def invite_with(permissions, email, role_id):
+        key = await client.post(
+            "/api/v1/api-keys",
+            json={"name": email, "permissions": permissions},
+            headers=session,
+        )
+        assert key.status_code == 201, key.text
+        return await client.post(
+            "/api/v1/invitations",
+            json={"email": email, "role_id": role_id},
+            headers={"Authorization": f"Bearer {key.json()['key']}", "X-Workspace-ID": ws["id"]},
+        )
+
+    above = await invite_with([perms.MEMBER_CREATE], "a@f7.com", roles["admin"]["id"])
+    assert above.status_code == 403, above.text
+    assert above.json()["code"] == "permission_not_held"
+
+    within = await invite_with(
+        [perms.MEMBER_CREATE, *roles["viewer"]["permissions"]], "b@f7.com", roles["viewer"]["id"]
+    )
+    assert within.status_code == 201, within.text

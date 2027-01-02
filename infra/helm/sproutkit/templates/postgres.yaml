@@ -1,4 +1,5 @@
 {{- if .Values.postgres.enabled }}
+{{- include "sproutkit.requireSecret" (list "postgres.password" .Values.postgres.password) }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:

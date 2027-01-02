@@ -119,11 +119,43 @@ value, for example from `openssl rand -hex 32`. Changing it makes issued access
 tokens and signed download links invalid; browsers get a new token by
 themselves.
 
-A default value in `FERNET_KEYS` is logged as an error on every start. To
-replace it, append a random key (`old,new`) and set `SECRET_ENCRYPT_VERSION` to
+The API also does not start while the `FERNET_KEYS` value from `.env.example`
+is the key that encrypts new secrets. Other default values in `FERNET_KEYS` are
+logged as an error on every start. To replace either, append a random key (`old,new`) and set `SECRET_ENCRYPT_VERSION` to
 its position. Keep the old key in the list, or the secrets already stored
 cannot be decrypted. The Helm chart has no value for `SECRET_ENCRYPT_VERSION`:
 supply both through `existingSecret`.
+
+The Helm chart does not render while `secretKey`, the first of `fernetKeys` or
+`postgres.password` is empty or contains `change-me`; with `existingSecret` it
+checks only `postgres.password`. To keep secrets that were encrypted with a
+placeholder Fernet key, list it after the new one (`new,change-me`).
+
+A release installed with the placeholder database password still has it in its
+volume. Change it before upgrading; the API cannot open new database
+connections from then until its pods are replaced:
+
+1. Run `\password sproutkit` in `psql` on the postgres pod.
+2. Set the new password: `postgres.password` with the chart's secret;
+   `DATABASE_URL` in your secret and `postgres.password` with `existingSecret`;
+   `db_password` with Terraform.
+3. Run `helm upgrade` or `terraform apply`.
+
+With the chart's own secret, the upgrade replaces the API pods. With
+`existingSecret`, which Terraform uses, a changed secret does not: run
+`kubectl rollout restart deployment <fullname>-api` afterwards. Terraform
+installs into the `sproutkit` namespace, so add `-n sproutkit` there.
+
+## Invitations need email delivery
+
+An invitation token is given only to the invited address: in the invitation email, or in
+`GET /api/v1/invitations/mine` for an account whose email is verified.
+
+- Without SMTP (`EMAIL_DRIVER=console` logs no link) an unverified invitee cannot join.
+- Accounts created through SSO are never marked verified, so they accept from the emailed
+  link.
+- After upgrading from a release that returned tokens to inviters, revoke every pending
+  invitation and send it again.
 
 ## Metrics
 

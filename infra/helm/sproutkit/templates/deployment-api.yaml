@@ -26,6 +26,11 @@ spec:
       labels:
         app.kubernetes.io/name: sproutkit
         app.kubernetes.io/component: api
+      {{- if not .Values.existingSecret }}
+      annotations:
+        # Replaces the pods when a secret value changes.
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "sproutkit.fullname" . }}
       containers:

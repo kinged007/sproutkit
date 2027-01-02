@@ -12,6 +12,7 @@ from src.api.deps import (
     get_current_user,
     get_current_workspace_id,
     require_permission,
+    resolve_auth_principal,
 )
 from src.api.errors import api_error
 from src.core.dates import iso_or_none
@@ -136,6 +137,7 @@ async def set_member_role(
     request: Request,
     workspace_id: str = Depends(get_current_workspace_id),
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     _=Depends(require_permission(MEMBER_UPDATE)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
@@ -146,6 +148,7 @@ async def set_member_role(
             membership_id,
             body.role_id,
             actor=user,
+            minting_key=principal.api_key,
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:
@@ -189,6 +192,7 @@ async def reactivate_member(
     request: Request,
     workspace_id: str = Depends(get_current_workspace_id),
     user=Depends(get_current_user),
+    principal=Depends(resolve_auth_principal),
     _=Depends(require_permission(MEMBER_UPDATE)),
     db: AsyncSession = Depends(get_db),
     container=Depends(get_container),
@@ -198,6 +202,7 @@ async def reactivate_member(
             workspace_id,
             membership_id,
             actor=user,
+            minting_key=principal.api_key,
             ip_address=request.client.host if request.client else None,
         )
     except WorkspaceForbidden as exc:

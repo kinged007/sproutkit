@@ -392,7 +392,7 @@ async def test_last_resort_role_is_the_oldest_remaining_role(
     me = await app_client.get("/api/v1/auth/me", headers=auth_headers(tokens))
     assert [(w["id"], w["role"]) for w in me.json()["workspaces"]] == [(ws_id, "alpha")]
     # The last resort is the branch an operator most needs to know about.
-    assert "granting oldest remaining role 'alpha'" in caplog.text
+    assert "granting narrowest remaining role 'alpha'" in caplog.text
 
 
 async def test_last_resort_role_breaks_timestamp_ties_by_name(app_client, single_workspace_on):
